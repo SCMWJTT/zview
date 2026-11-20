@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 
 const DEFAULT_CACHE = 'G:\\Cache\\Zview';
-const EXTENSIONS = new Set(['.jpg', '.jpeg', '.jpe', '.jfif']);
+const EXTENSIONS = new Set(['.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', '.bmp', '.avif', '.gif']);
 const RENDERER_DIR = path.join(__dirname, 'renderer');
 
 protocol.registerSchemesAsPrivileged([
@@ -43,25 +43,29 @@ function cachePaths(key) {
 }
 
 // ---------- folder scan ----------
+// Returns the images found plus a count of everything skipped, so nothing is ignored silently.
 async function scanFolder(folder, recursive) {
-  const out = [];
+  const files = [];
+  const skipped = {};      // extension -> count
+  const errors = [];       // files or folders that could not be read
+  let folders = 0;
   async function walk(dir) {
     let entries;
-    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) { if (recursive) await walk(full); continue; }
-      if (!EXTENSIONS.has(path.extname(e.name).toLowerCase())) continue;
-      try {
-        const st = await fsp.stat(full);
-        const key = crypto.createHash('sha1').update(`${full.toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}`).digest('hex');
-        out.push({ path: full, name: e.name, size: st.size, key });
-      } catch { /* unreadable file: skipped */ }
+    try { entries = await fsp.readdir(dir); } catch (err) { errors.push(dir + ' (' + err.code + ')'); return; }
+    for (const name of entries) {
+      const full = path.join(dir, name);
+      let st;
+      try { st = await fsp.stat(full); } catch (err) { errors.push(name + ' (' + err.code + ')'); continue; }
+      if (st.isDirectory()) { folders++; if (recursive) await walk(full); continue; }
+      const ext = path.extname(name).toLowerCase();
+      if (!EXTENSIONS.has(ext)) { const k = ext || '(no extension)'; skipped[k] = (skipped[k] || 0) + 1; continue; }
+      const key = crypto.createHash('sha1').update(`${full.toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}`).digest('hex');
+      files.push({ path: full, name, size: st.size, key });
     }
   }
   await walk(folder);
-  out.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
-  return out;
+  files.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
+  return { files, skipped, errors, folders };
 }
 
 // ---------- IPC ----------

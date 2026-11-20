@@ -109,12 +109,20 @@ $('recursive').onchange = () => { if (S.folder) rescanPreview(); };
 async function rescanPreview() {
   $('scanInfo').textContent = 'Looking for images…';
   $('buildBtn').disabled = true;
-  S.scanned = await zv.scan(S.folder, $('recursive').checked);
-  const mb = S.scanned.reduce((a, b) => a + b.size, 0) / 1048576;
-  $('scanInfo').textContent = S.scanned.length
-    ? `Found ${S.scanned.length} JPEG images (${mb.toFixed(0)} MB).`
-    : 'No JPEG images found in this folder.';
+  const r = await zv.scan(S.folder, $('recursive').checked);
+  S.scanned = r.files;
+  $('scanInfo').textContent = scanReport(r);
   $('buildBtn').disabled = !S.scanned.length;
+}
+
+function scanReport(r) {
+  const mb = r.files.reduce((a, b) => a + b.size, 0) / 1048576;
+  let t = `Found ${r.files.length} images (${mb.toFixed(0)} MB).`;
+  const sk = Object.entries(r.skipped);
+  if (sk.length) t += ` Skipped ${sk.reduce((a, [, n]) => a + n, 0)} other files: ` + sk.map(([e, n]) => `${n} ${e}`).join(', ') + '.';
+  if (r.folders && !$('recursive').checked) t += ` ${r.folders} subfolder(s) not included.`;
+  if (r.errors.length) t += ` Could not read ${r.errors.length}: ` + r.errors.slice(0, 3).join(', ') + (r.errors.length > 3 ? '…' : '');
+  return t;
 }
 
 $('buildBtn').onclick = async () => {
@@ -144,7 +152,7 @@ async function buildCache(col) {
   const dpr = window.devicePixelRatio || 1;
   const previewMax = Math.max(1600, Math.min(3840, Math.round(Math.max(screen.width, screen.height) * dpr)));
   const thumbMax = 480;
-  let done = 0, failed = 0;
+  let done = 0, failed = 0, firstError = '';
   const total = todo.length;
   const t0 = performance.now();
 
@@ -170,7 +178,7 @@ async function buildCache(col) {
           item.w = r.w; item.h = r.h;
         } else {
           failed++;
-          console.warn('Failed', item.path, r.error);
+          if (!firstError) firstError = `${item.name}: ${r.error}`;
         }
         done++;
         update();
@@ -183,7 +191,8 @@ async function buildCache(col) {
   const made = done - failed;
   status(S.cancel
     ? `Stopped: ${made} previews made, ${total - done} not built yet (use Update to finish).`
-    : `${col.items.length} images in collection: ${made} previews made, ${col.items.length - total} already cached, ${failed} failed (${secs}s).`);
+    : `${col.items.length} images in collection: ${made} previews made, ${col.items.length - total} already cached, ${failed} failed (${secs}s).`
+      + (firstError ? ` First failure: ${firstError}` : ''));
   S.busy = false;
 }
 $('taskCancel').onclick = () => { S.cancel = true; };
@@ -282,7 +291,7 @@ $('updateCol').onclick = async () => {
   let added = 0, removed = 0;
   if (col.source && col.source.folder && !col.source.subsetOf) {
     status('Checking folder for changes…');
-    const found = await zv.scan(col.source.folder, col.source.recursive);
+    const found = (await zv.scan(col.source.folder, col.source.recursive)).files;
     const old = new Map(col.items.map((i) => [i.key, i]));
     const keys = new Set(found.map((f) => f.key));
     removed = col.items.filter((i) => !keys.has(i.key)).length;
@@ -368,7 +377,7 @@ const Viewer = (() => {
     if (!s) return;
     $('hudName').textContent = s.it.name;
     $('hudPos').textContent = `${V.pos + 1} / ${n()}`;
-    $('hudNote').textContent = s.missing ? 'Original not found – showing preview' : (s.ready ? '' : 'Loading full resolution…');
+    $('hudNote').textContent = s.missing ? 'Could not load the original – showing preview' : (s.ready ? '' : 'Loading full resolution…');
     $('hudKeep').classList.toggle('on', V.keep);
   }
 
