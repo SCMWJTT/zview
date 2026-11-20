@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Zview</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' zv:; img-src 'self' zv: blob: data:; worker-src 'self' zv:; connect-src 'self' zv:; style-src 'self' 'unsafe-inline'; script-src 'self' zv:" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="titlebar">
+      <div class="brand">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/><path d="M8 10.5h5M10.5 8v5"/></svg>
+        <span>Zview</span>
+      </div>
+      <div class="crumb" id="crumb"></div>
+      <div class="tb-actions" id="tbActions"></div>
+      <div class="spacer"></div>
+    </header>
+
+    <main class="main">
+      <!-- Home: collections -->
+      <section id="home" class="screen">
+        <div class="home-wrap">
+          <div class="card new-card">
+            <h2>New collection</h2>
+            <p class="muted">Choose a folder of JPEG images. Zview makes thumbnails and fast previews in the cache. Your originals are never changed.</p>
+            <div class="row">
+              <button class="btn" id="pickFolder">Choose folder…</button>
+              <span class="path" id="folderPath">No folder chosen</span>
+            </div>
+            <label class="check"><input type="checkbox" id="recursive" /> Include subfolders</label>
+            <div class="row">
+              <input class="text" id="newName" placeholder="Collection name" />
+              <button class="btn primary" id="buildBtn" disabled>Build collection</button>
+            </div>
+            <div class="muted small" id="scanInfo"></div>
+          </div>
+
+          <div class="section-head">
+            <h2>Collections</h2>
+            <span class="muted small" id="colCount"></span>
+          </div>
+          <div class="collections" id="collections"></div>
+
+          <div class="cache-line muted small">
+            Cache: <span id="cacheDir" class="mono"></span>
+            <button class="linkbtn" id="openCache">Open</button>
+            <button class="linkbtn" id="chooseCache">Change…</button>
+            <span id="cacheWarn" class="warn"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Grid: thumbnails of one collection -->
+      <section id="grid" class="screen hidden">
+        <div class="grid-tools">
+          <span class="muted small" id="gridInfo"></span>
+          <div class="spacer"></div>
+          <label class="muted small slider">Size <input type="range" id="thumbSize" min="110" max="420" value="200" /></label>
+          <button class="btn ghost" id="selAll">Select all</button>
+          <button class="btn ghost" id="selNone">Clear</button>
+          <button class="btn ghost" id="saveSubset" disabled>Save selection as collection…</button>
+          <button class="btn ghost" id="updateCol">Update</button>
+          <button class="btn primary" id="viewBtn">View all</button>
+        </div>
+        <div class="thumbs" id="thumbs"></div>
+      </section>
+    </main>
+
+    <footer class="statusbar">
+      <span id="status"></span>
+      <span class="grow"></span>
+      <span class="task hidden" id="task"><span id="taskText"></span><span class="bar"><i id="taskBar"></i></span><button class="linkbtn" id="taskCancel">Cancel</button></span>
+      <span id="version"></span>
+    </footer>
+  </div>
+
+  <!-- Viewer -->
+  <div id="viewer" class="viewer hidden">
+    <div class="stage" id="stage"></div>
+    <div class="hud" id="hud">
+      <span id="hudName"></span>
+      <span id="hudPos" class="dim"></span>
+      <span id="hudZoom" class="dim"></span>
+      <span id="hudNote" class="note"></span>
+      <button class="hudbtn" id="hudKeep" title="Keep zoom when moving to the next image (Z)">Keep zoom</button>
+    </div>
+    <div class="hint" id="hint">Wheel: zoom · Move: look around · Left click: next · Right click: previous · Esc or middle click: back</div>
+  </div>
+
+  <!-- Simple dialog -->
+  <div id="modal" class="modal hidden">
+    <div class="dialog">
+      <h3 id="modalTitle"></h3>
+      <input class="text" id="modalInput" />
+      <div class="row end">
+        <button class="btn ghost" id="modalCancel">Cancel</button>
+        <button class="btn primary" id="modalOk">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

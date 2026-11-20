@@ -1,0 +1,173 @@
+// Zview main process: window, file access, cache and collection storage.
+const { app, BrowserWindow, ipcMain, dialog, protocol, net, shell } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const fsp = fs.promises;
+const crypto = require('crypto');
+const { pathToFileURL } = require('url');
+
+const DEFAULT_CACHE = 'G:\\Cache\\Zview';
+const EXTENSIONS = new Set(['.jpg', '.jpeg', '.jpe', '.jfif']);
+const RENDERER_DIR = path.join(__dirname, 'renderer');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'zv', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }
+]);
+
+let win = null;
+
+// ---------- settings ----------
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+function readSettings() {
+  try { return JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
+}
+function writeSettings(s) {
+  fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+  fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2));
+}
+function driveExists(p) {
+  const root = path.parse(p).root;
+  try { return fs.existsSync(root); } catch { return false; }
+}
+function cacheDir() {
+  const s = readSettings();
+  if (s.cacheDir && driveExists(s.cacheDir)) return s.cacheDir;
+  if (driveExists(DEFAULT_CACHE)) return DEFAULT_CACHE;
+  return path.join(app.getPath('userData'), 'cache');
+}
+const collectionsDir = () => path.join(cacheDir(), 'collections');
+const imgDir = () => path.join(cacheDir(), 'img');
+function cachePaths(key) {
+  const d = path.join(imgDir(), key.slice(0, 2));
+  return { dir: d, thumb: path.join(d, key + '_t.jpg'), preview: path.join(d, key + '_p.jpg') };
+}
+
+// ---------- folder scan ----------
+async function scanFolder(folder, recursive) {
+  const out = [];
+  async function walk(dir) {
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) { if (recursive) await walk(full); continue; }
+      if (!EXTENSIONS.has(path.extname(e.name).toLowerCase())) continue;
+      try {
+        const st = await fsp.stat(full);
+        const key = crypto.createHash('sha1').update(`${full.toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}`).digest('hex');
+        out.push({ path: full, name: e.name, size: st.size, key });
+      } catch { /* unreadable file: skipped */ }
+    }
+  }
+  await walk(folder);
+  out.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: 'base' }));
+  return out;
+}
+
+// ---------- IPC ----------
+function registerIpc() {
+  ipcMain.handle('info', () => ({
+    cacheDir: cacheDir(),
+    defaultCache: DEFAULT_CACHE,
+    usingDefault: cacheDir() === DEFAULT_CACHE,
+    version: app.getVersion(),
+    settings: readSettings()
+  }));
+  ipcMain.handle('settings:set', (_e, patch) => { const s = { ...readSettings(), ...patch }; writeSettings(s); return s; });
+  ipcMain.handle('cache:choose', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose cache folder', properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    writeSettings({ ...readSettings(), cacheDir: r.filePaths[0] });
+    return r.filePaths[0];
+  });
+  ipcMain.handle('cache:open', () => { fs.mkdirSync(cacheDir(), { recursive: true }); shell.openPath(cacheDir()); });
+
+  ipcMain.handle('folder:pick', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose a folder of images', properties: ['openDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  ipcMain.handle('folder:scan', (_e, folder, recursive) => scanFolder(folder, !!recursive));
+
+  ipcMain.handle('cache:paths', (_e, keys) => keys.map((k) => {
+    const p = cachePaths(k);
+    return { key: k, thumb: p.thumb, preview: p.preview, ready: fs.existsSync(p.thumb) && fs.existsSync(p.preview) };
+  }));
+  ipcMain.handle('cache:write', async (_e, key, thumb, preview) => {
+    const p = cachePaths(key);
+    await fsp.mkdir(p.dir, { recursive: true });
+    await fsp.writeFile(p.preview, Buffer.from(preview));
+    await fsp.writeFile(p.thumb, Buffer.from(thumb));
+    return true;
+  });
+  ipcMain.handle('file:exists', (_e, p) => fs.existsSync(p));
+  ipcMain.handle('file:reveal', (_e, p) => shell.showItemInFolder(p));
+
+  ipcMain.handle('col:list', async () => {
+    const dir = collectionsDir();
+    let files = [];
+    try { files = (await fsp.readdir(dir)).filter((f) => f.endsWith('.json')); } catch { return []; }
+    const list = [];
+    for (const f of files) {
+      try {
+        const c = JSON.parse(await fsp.readFile(path.join(dir, f), 'utf8'));
+        list.push({ id: c.id, name: c.name, created: c.created, updated: c.updated, count: c.items.length, source: c.source, cover: c.items[0] ? cachePaths(c.items[0].key).thumb : null });
+      } catch { /* damaged file: skipped */ }
+    }
+    list.sort((a, b) => (b.updated || b.created || '').localeCompare(a.updated || a.created || ''));
+    return list;
+  });
+  ipcMain.handle('col:get', async (_e, id) => JSON.parse(await fsp.readFile(path.join(collectionsDir(), id + '.json'), 'utf8')));
+  ipcMain.handle('col:save', async (_e, col) => {
+    await fsp.mkdir(collectionsDir(), { recursive: true });
+    col.updated = new Date().toISOString();
+    if (!col.created) col.created = col.updated;
+    await fsp.writeFile(path.join(collectionsDir(), col.id + '.json'), JSON.stringify(col, null, 1));
+    return col;
+  });
+  ipcMain.handle('col:delete', async (_e, id) => { await fsp.rm(path.join(collectionsDir(), id + '.json'), { force: true }); return true; });
+
+  ipcMain.handle('win:fullscreen', (_e, on) => { if (win) win.setFullScreen(on === undefined ? !win.isFullScreen() : !!on); return win ? win.isFullScreen() : false; });
+}
+
+// ---------- protocol: zv://app/... serves the interface, zv://f/<path> serves a file from disk ----------
+function registerProtocol() {
+  protocol.handle('zv', (req) => {
+    const u = new URL(req.url);
+    if (u.host === 'app') {
+      const rel = decodeURIComponent(u.pathname).replace(/^\/+/, '') || 'index.html';
+      const full = path.normalize(path.join(RENDERER_DIR, rel));
+      if (!full.startsWith(RENDERER_DIR)) return new Response('Forbidden', { status: 403 });
+      return net.fetch(pathToFileURL(full).toString());
+    }
+    if (u.host === 'f') {
+      const p = decodeURIComponent(u.pathname.slice(1));
+      return net.fetch(pathToFileURL(p).toString());
+    }
+    return new Response('Not found', { status: 404 });
+  });
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1500, height: 950, minWidth: 900, minHeight: 600,
+    backgroundColor: '#0b0c0e',
+    title: 'Zview',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#0b0c0e', symbolColor: '#a8aab2', height: 38 },
+    show: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false }
+  });
+  win.setMenuBarVisibility(false);
+  win.once('ready-to-show', () => { win.maximize(); win.show(); });
+  win.on('enter-full-screen', () => win.webContents.send('fullscreen', true));
+  win.on('leave-full-screen', () => win.webContents.send('fullscreen', false));
+  win.loadURL('zv://app/index.html');
+}
+
+app.whenReady().then(() => {
+  registerProtocol();
+  registerIpc();
+  createWindow();
+});
+app.on('window-all-closed', () => app.quit());

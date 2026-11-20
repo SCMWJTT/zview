@@ -1,0 +1,26 @@
+appId: app.cynmark.zview
+productName: Zview
+copyright: © Cynmark Systems Limited
+directories:
+  output: dist
+  buildResources: build
+files:
+  - src/**
+  - package.json
+asar: false
+npmRebuild: false
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.png
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: Zview
+  artifactName: Zview-Setup-${version}.${ext}
+publish: null
