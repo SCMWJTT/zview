@@ -102,12 +102,17 @@
           <button class="btn ghost" id="edNarrPick">Import narration…</button>
           <button class="btn ghost hidden" id="edNarrRemove">Remove</button>
           <span class="muted small" id="edNarrInfo"></span>
+          <div class="spacer"></div>
+          <button class="btn ghost" id="edClipAdd" title="Add video clips at the play line">Add clip…</button>
+          <button class="btn ghost hidden" id="edClipRemove" title="Take the selected clip off the timeline (Delete)">Remove clip</button>
         </div>
 
         <div class="tl" id="tl">
           <div class="tl-inner" id="tlInner">
             <canvas class="tl-ruler" id="tlRuler"></canvas>
             <div class="tl-images" id="tlImages"></div>
+            <div class="tl-clips" id="tlClips"></div>
+            <div class="tl-noclip muted small" id="tlNoClip">Clips: use Add clip… to put a video clip at the play line</div>
             <canvas class="tl-wave" id="tlWave"></canvas>
             <div class="tl-nowave muted small hidden" id="tlNoWave">No narration yet. Set the image lengths, save the cue list, record the narration elsewhere, then use Import narration.</div>
             <div class="tl-lines" id="tlLines"></div>
@@ -139,7 +144,7 @@
               <button class="btn ghost" id="edAllApply">Set all</button>
             </div>
             <button class="btn ghost" id="edFit" title="Stretch or shrink every image's length so the show ends with the narration">Fit to narration length</button>
-            <div class="muted small ed-help">Drag a gold line to move a slide change. Drag an image to change the order. Click the ruler or the sound track to move the play line. Space: play/pause · M: start selected image here · Ctrl+wheel: zoom.</div>
+            <div class="muted small ed-help">Drag a gold line to move a slide change. Drag a clip to move it; while it runs it plays full screen instead of the image. Drag an image to change the order. Click the ruler or the sound track to move the play line. Space: play/pause · M: start selected image here · Ctrl+wheel: zoom.</div>
           </div>
         </div>
       </section>
@@ -156,6 +161,7 @@
   <!-- Viewer -->
   <div id="viewer" class="viewer hidden">
     <div class="stage" id="stage"></div>
+    <video id="vClip" class="vclip hidden" muted playsinline preload="auto"></video>
     <div class="hud" id="hud">
       <span id="hudName"></span>
       <span id="hudPos" class="dim"></span>

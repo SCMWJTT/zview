@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('zv', {
   cachePaths: call('cache:paths'),
   cacheWrite: call('cache:write'),
   pickAudio: call('audio:pick'),
+  pickVideos: call('video:pick'),
   saveText: call('text:save'),
   exists: call('file:exists'),
   reveal: call('file:reveal'),

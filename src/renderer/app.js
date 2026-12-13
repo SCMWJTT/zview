@@ -245,6 +245,44 @@ function loadNarration(p) {
   return Narr.get(p);
 }
 
+// Reads a video clip once: a playable copy in memory, its length, and a small picture from it.
+const Clips = new Map();
+function loadClip(p) {
+  if (!Clips.has(p)) {
+    Clips.set(p, (async () => {
+      const res = await fetch(fileUrl(p));
+      if (!res.ok) throw new Error('the file could not be opened (' + res.status + ')');
+      const url = URL.createObjectURL(await res.blob());
+      const v = document.createElement('video');
+      v.muted = true; v.preload = 'auto'; v.src = url;
+      await new Promise((ok, bad) => { v.onloadeddata = ok; v.onerror = () => bad(new Error('it is not a video Zview can play')); });
+      const duration = v.duration;
+      if (!(duration > 0) || !isFinite(duration)) throw new Error('its length could not be read');
+      await new Promise((ok) => { v.onseeked = ok; v.currentTime = Math.min(0.5, duration / 2); setTimeout(ok, 1500); });
+      let thumb = '';
+      try {
+        const c = document.createElement('canvas');
+        c.width = 128; c.height = Math.round(128 * (v.videoHeight / v.videoWidth || 0.5625));
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        thumb = c.toDataURL('image/jpeg', 0.8);
+      } catch { /* no picture */ }
+      v.removeAttribute('src'); v.load();
+      return { url, duration, thumb, w: v.videoWidth, h: v.videoHeight };
+    })().catch((e) => { Clips.delete(p); throw e; }));
+  }
+  return Clips.get(p);
+}
+const baseName = (p) => p.split(/[\\/]/).pop();
+// Clips of a show that can be played: [{ start, len, url, name }]
+async function playableClips(sh) {
+  const out = [];
+  for (const c of sh.clips || []) {
+    try { const info = await loadClip(c.path); out.push({ start: c.start, len: info.duration, url: info.url, name: baseName(c.path) }); }
+    catch { /* skipped: file missing or unreadable */ }
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
 // Show clock: counts seconds, and keeps the narration (if any) playing at the same point.
 function makeClock(audio) {
   const c = { playing: false, base: 0, t0: 0, end: Infinity, audio };
@@ -511,11 +549,18 @@ async function playShow(id) {
   const keys = sh.items.filter((k) => S.keyIdx.has(k));
   const list = keys.map((k) => S.keyIdx.get(k));
   if (!list.length) { status(`The show "${sh.name}" is empty.`); return; }
-  if (!sh.narration) { Viewer.open(list, 0); return; }
-  let narr = null;
-  try { status(`Loading the narration for "${sh.name}"…`); narr = await loadNarration(sh.narration); status(''); }
-  catch (e) { status(`Could not read the narration for "${sh.name}": ${e.message}. Playing to the timings without sound.`); }
-  Viewer.open(list, 0, { durs: keys.map((k) => lenOf(sh, k)), narr });
+  if (!sh.narration && !(sh.clips && sh.clips.length)) { Viewer.open(list, 0); return; }
+  let narr = null, msg = '';
+  status(`Loading "${sh.name}"…`);
+  if (sh.narration) {
+    try { narr = await loadNarration(sh.narration); }
+    catch (e) { msg = `Could not read the narration: ${e.message}. Playing without sound. `; }
+  }
+  const clips = await playableClips(sh);
+  const missing = (sh.clips || []).length - clips.length;
+  if (missing) msg += `${missing} clip${missing === 1 ? '' : 's'} could not be read and will be skipped.`;
+  status(msg);
+  Viewer.open(list, 0, { durs: keys.map((k) => lenOf(sh, k)), narr, clips });
 }
 
 // ----- pop-up menu -----
@@ -659,15 +704,17 @@ async function updateCol() {
 // slide changes; the narration's sound outline is drawn underneath on the same time scale.
 const Editor = (() => {
   const tl = $('tl'), inner = $('tlInner'), ruler = $('tlRuler'), wave = $('tlWave');
-  const imgs = $('tlImages'), lines = $('tlLines'), head = $('tlHead'), drop = $('tlDrop');
+  const imgs = $('tlImages'), lines = $('tlLines'), head = $('tlHead'), drop = $('tlDrop'), clipLane = $('tlClips');
   const E = { sh: null, sel: 0, pps: 40, narr: null, narrErr: '', audio: null, clock: makeClock(null),
-    undo: [], redo: [], raf: 0, saveT: 0, blocks: [], lineEls: [], token: 0, lastT: -1, prevKey: null, nowIdx: -1, btn: '' };
+    undo: [], redo: [], raf: 0, saveT: 0, blocks: [], lineEls: [], token: 0, lastT: -1, prevKey: null, nowIdx: -1, btn: '', selClip: -1, clipEls: [], nowClip: -1 };
 
   const keys = () => E.sh.items;
   const lens = () => keys().map((k) => lenOf(E.sh, k));
   function starts() { const st = []; let a = 0; for (const d of lens()) { st.push(a); a += d; } return { st, total: a }; }
   function setLen(k, v) { if (!E.sh.dur) E.sh.dur = {}; E.sh.dur[k] = Math.max(MIN_LEN, Math.round(v * 100) / 100); }
-  const endTime = () => Math.max(starts().total, E.narr ? E.narr.duration : 0);
+  const clips = () => E.sh.clips || (E.sh.clips = []);
+  const clipEnd = () => clips().reduce((m, c) => Math.max(m, c.start + (c.len || 0)), 0);
+  const endTime = () => Math.max(starts().total, E.narr ? E.narr.duration : 0, clipEnd());
   const ppsFromSlider = (v) => 4 * Math.pow(100, v / 100);           // 4 to 400 pixels per second
   const sliderFromPps = (p) => (100 * Math.log(p / 4)) / Math.log(100);
   const tAt = (cx) => Math.max(0, (cx - inner.getBoundingClientRect().left) / E.pps);
@@ -680,7 +727,7 @@ const Editor = (() => {
     if (!S.keyIdx) buildView();
     sh.items = sh.items.filter((k) => S.keyIdx.has(k));
     if (!sh.items.length) { status(`The show "${sh.name}" is empty. Add images to it first.`); return; }
-    E.sh = sh; E.sel = 0; E.undo = []; E.redo = []; E.prevKey = null; E.nowIdx = -1;
+    E.sh = sh; E.sel = 0; E.selClip = -1; E.undo = []; E.redo = []; E.prevKey = null; E.nowIdx = -1;
     show('editor');
     $('edTitle').textContent = sh.name;
     E.pps = ppsFromSlider(+$('edZoom').value);
@@ -712,12 +759,13 @@ const Editor = (() => {
   function commit() { clearTimeout(E.saveT); E.saveT = setTimeout(() => save(), 400); }
 
   // ----- undo -----
-  const snap = () => JSON.stringify({ items: E.sh.items, dur: E.sh.dur || {}, narration: E.sh.narration || null });
+  const snap = () => JSON.stringify({ items: E.sh.items, dur: E.sh.dur || {}, narration: E.sh.narration || null, clips: E.sh.clips || [] });
   function snapshot() { E.undo.push(snap()); if (E.undo.length > 200) E.undo.shift(); E.redo = []; }
   function restore(txt) {
     const o = JSON.parse(txt);
     const narrChanged = o.narration !== (E.sh.narration || null);
-    E.sh.items = o.items; E.sh.dur = o.dur;
+    E.sh.items = o.items; E.sh.dur = o.dur; E.sh.clips = o.clips || [];
+    if (E.selClip >= E.sh.clips.length) E.selClip = -1;
     if (o.narration) E.sh.narration = o.narration; else delete E.sh.narration;
     E.sel = Math.min(E.sel, E.sh.items.length - 1);
     build(); commit();
@@ -819,7 +867,73 @@ const Editor = (() => {
       E.lineEls.push(l);
     }
     E.nowIdx = -1;
+    buildClips();
     place();
+  }
+
+  // ----- video clips: their own lane, placed at a start time, as long as the clip -----
+  function buildClips() {
+    clipLane.innerHTML = '';
+    E.nowClip = -1;
+    E.clipEls = clips().map((c, i) => {
+      const b = document.createElement('div');
+      b.className = 'cblk'; b.dataset.c = i;
+      b.innerHTML = '<img alt="" /><div class="ct"><b></b><span></span></div>';
+      b.querySelector('b').textContent = baseName(c.path);
+      b.title = c.path;
+      clipLane.appendChild(b);
+      loadClip(c.path).then((info) => {
+        if (info.thumb) b.querySelector('img').src = info.thumb;
+        if (Math.abs((c.len || 0) - info.duration) > 0.01) { c.len = info.duration; place(); commit(); }
+      }).catch((e) => {
+        b.classList.add('bad');
+        b.title = c.path + '\nCould not read this clip: ' + e.message;
+        b.querySelector('span').textContent = 'cannot be read';
+      });
+      return b;
+    });
+    $('tlNoClip').classList.toggle('hidden', clips().length > 0);
+  }
+  function placeClips() {
+    E.clipEls.forEach((b, i) => {
+      const c = clips()[i];
+      const len = c.len || 2;
+      b.style.left = c.start * E.pps + 'px';
+      b.style.width = Math.max(14, len * E.pps - 2) + 'px';
+      b.classList.toggle('sel', i === E.selClip);
+      if (!b.classList.contains('bad')) b.querySelector('span').textContent = `${fmtTime(c.start)} · ${len.toFixed(1)} s`;
+    });
+    $('edClipRemove').classList.toggle('hidden', E.selClip < 0);
+  }
+  function selectClip(i) {
+    E.selClip = i;
+    placeClips();
+    if (i >= 0) { const c = clips()[i]; status(`Clip ${baseName(c.path)}: starts ${fmtTime(c.start)}, runs ${(c.len || 0).toFixed(1)} s. Drag to move it; Delete takes it off.`); }
+  }
+  async function addClips() {
+    const paths = await zv.pickVideos();
+    if (!paths || !paths.length) return;
+    let t = E.clock.time(), added = 0;
+    const bad = [];
+    for (const p of paths) {
+      try {
+        const info = await loadClip(p);
+        if (!added) snapshot();
+        clips().push({ path: p, start: Math.round(t * 100) / 100, len: info.duration });
+        t += info.duration;
+        added++;
+      } catch (e) { bad.push(baseName(p) + ' (' + e.message + ')'); }
+    }
+    if (added) { E.selClip = clips().length - 1; build(); commit(); }
+    status((added ? `Added ${added} clip${added === 1 ? '' : 's'} at the play line. ` : '') + (bad.length ? 'Could not use: ' + bad.join(', ') : ''));
+  }
+  function removeClip() {
+    if (E.selClip < 0) return;
+    snapshot();
+    const c = clips().splice(E.selClip, 1)[0];
+    E.selClip = -1;
+    build(); commit();
+    status(`Took ${baseName(c.path)} off the timeline. The video file itself is not touched.`);
   }
 
   function place() {
@@ -831,7 +945,8 @@ const Editor = (() => {
       b.classList.toggle('sel', i === E.sel);
     });
     E.lineEls.forEach((l, j) => { const i = j + 1; l.style.left = (i < st.length ? st[i] : total) * pps + 'px'; });
-    inner.style.width = Math.max(total, E.narr ? E.narr.duration : 0) * pps + 240 + 'px';
+    inner.style.width = endTime() * pps + 240 + 'px';
+    placeClips();
     $('tlNoWave').classList.toggle('hidden', !!E.narr || !!E.narrErr);
     E.clock.end = endTime();
     E.lastT = -1;
@@ -940,6 +1055,13 @@ const Editor = (() => {
         E.nowIdx = now;
       }
       if (E.narr) drawWave();
+      let nc = -1;
+      clips().forEach((c, i) => { if (t >= c.start && t < c.start + (c.len || 0)) nc = i; });
+      if (nc !== E.nowClip) {
+        if (E.clipEls[E.nowClip]) E.clipEls[E.nowClip].classList.remove('now');
+        if (E.clipEls[nc]) E.clipEls[nc].classList.add('now');
+        E.nowClip = nc;
+      }
     }
     const btn = E.clock.playing ? '❚❚ Pause' : '▶ Play';
     if (btn !== E.btn) { E.btn = btn; $('edPlay').textContent = btn; }
@@ -971,10 +1093,11 @@ const Editor = (() => {
     select(i + 1 < n ? i + 1 : i);
     commit();
   }
-  function playFrom(i) {
+  async function playFrom(i) {
     E.clock.pause();
     const list = keys().map((k) => S.keyIdx.get(k));
-    Viewer.open(list, i, { durs: lens(), narr: E.narr, onClose: (t) => E.clock.seek(t) });
+    const cl = await playableClips(E.sh);
+    Viewer.open(list, i, { durs: lens(), narr: E.narr, clips: cl, onClose: (t) => E.clock.seek(t) });
   }
   function setLength() {
     const v = parseFloat($('edLen').value);
@@ -1018,7 +1141,9 @@ const Editor = (() => {
       line(head),
       ...rows.map(line),
       '',
-      `End      ${fmtTime(total)}`
+      `End      ${fmtTime(total)}`,
+      ...(clips().length ? ['', 'Video clips (play full screen instead of the image):',
+        ...clips().slice().sort((a, b) => a.start - b.start).map((c) => `   ${fmtTime(c.start)} to ${fmtTime(c.start + (c.len || 0))}   ${baseName(c.path)}`)] : [])
     ].join('\n') + '\n';
     const safe = sh.name.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'Show';
     const p = await zv.saveText(`${safe} cue list.txt`, text);
@@ -1072,6 +1197,31 @@ const Editor = (() => {
     if (e.button !== 0 || !E.sh) return;
     const line = e.target.closest('.cl');
     const blk = e.target.closest('.blk');
+    const cb = e.target.closest('.cblk');
+    if (cb) {
+      // Move a clip along the timeline. It snaps to the play line and to slide changes.
+      e.preventDefault();
+      const i = +cb.dataset.c, c = clips()[i];
+      const grab = tAt(e.clientX) - c.start, from = c.start;
+      let moved = false;
+      selectClip(i);
+      snapshot();
+      follow(cb, e.pointerId, (ev) => {
+        moved = true;
+        cb.classList.add('drag');
+        edgeScroll(ev);
+        let t = Math.max(0, tAt(ev.clientX) - grab);
+        const marks = [E.clock.time(), ...starts().st];
+        for (const m of marks) if (Math.abs(t - m) * E.pps < 8) { t = m; break; }
+        c.start = Math.round(t * 100) / 100;
+        place();
+        status(`Clip ${baseName(c.path)} starts at ${fmtTime(c.start)}`);
+      }, () => {
+        cb.classList.remove('drag');
+        if (moved && c.start !== from) commit(); else E.undo.pop();
+      });
+      return;
+    }
     if (line) {
       // Move one slide change. The images either side share the time; with Shift, later images move along instead.
       e.preventDefault();
@@ -1106,6 +1256,7 @@ const Editor = (() => {
       const i = +blk.dataset.i, x0 = e.clientX;
       let dragging = false, dest = -1;
       select(i);
+      if (E.selClip >= 0) selectClip(-1);
       follow(blk, e.pointerId, (ev) => {
         if (!dragging && Math.abs(ev.clientX - x0) < 6) return;
         dragging = true;
@@ -1152,6 +1303,8 @@ const Editor = (() => {
   $('edLen').onchange = () => setLength();
   $('edAllApply').onclick = () => setAll();
   $('edFit').onclick = () => fit();
+  $('edClipAdd').onclick = () => addClips();
+  $('edClipRemove').onclick = () => removeClip();
   // Buttons give focus back so Space always means play/pause.
   $('editor').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) b.blur(); });
 
@@ -1169,6 +1322,7 @@ const Editor = (() => {
       case 'ArrowLeft': select(E.sel - 1); break;
       case 'Home': E.clock.seek(0); tl.scrollLeft = 0; break;
       case 'Enter': playFrom(E.sel); break;
+      case 'Delete': if (E.selClip >= 0) removeClip(); else return; break;
       default: return;
     }
     e.preventDefault();
@@ -1239,6 +1393,36 @@ const Viewer = (() => {
     }
     go(p);
   }
+  // While a clip's time is running it plays full screen (no sound) over the image.
+  function clipFrame(T) {
+    const vid = $('vClip');
+    const t = T.clock.time();
+    let c = null;
+    for (const k of T.clips) if (t >= k.start && t < k.start + k.len) c = k;
+    if (c !== T.clip) {
+      T.clip = c;
+      if (c) {
+        if (vid.getAttribute('src') !== c.url) vid.src = c.url;
+        vid.currentTime = t - c.start;
+        vid.classList.remove('hidden');
+        $('hudName').textContent = c.name;
+      } else {
+        vid.pause();
+        vid.classList.add('hidden');
+        hud();
+      }
+    }
+    if (!c) return;
+    const want = t - c.start;
+    if (!vid.seeking && Math.abs(vid.currentTime - want) > 0.3) vid.currentTime = want;
+    if (T.clock.playing && vid.paused) vid.play().catch(() => {});
+    if (!T.clock.playing && !vid.paused) vid.pause();
+  }
+  function stopClip() {
+    const vid = $('vClip');
+    vid.pause(); vid.removeAttribute('src'); vid.load(); vid.classList.add('hidden');
+  }
+
   function togglePlay() {
     const T = V.timed;
     if (!T) return;
@@ -1294,6 +1478,7 @@ const Viewer = (() => {
       if (T.clock.tick() === 'end') T.ended = true;
       const p = posAt(T.clock.time());
       if (p !== V.pos) go(p);
+      clipFrame(T);
       timeHud(false);
     }
     const s = V.slots.get(V.pos);
@@ -1346,8 +1531,9 @@ const Viewer = (() => {
       for (const d of timed.durs) { starts.push(acc); acc += d; }
       const audio = timed.narr ? new Audio(timed.narr.url) : null;
       const clock = makeClock(audio);
-      clock.end = Math.max(acc, timed.narr ? timed.narr.duration : 0);
-      V.timed = { starts, end: clock.end, audio, clock, ended: false, shown: -1, onClose: timed.onClose };
+      const clips = timed.clips || [];
+      clock.end = Math.max(acc, timed.narr ? timed.narr.duration : 0, ...clips.map((c) => c.start + c.len));
+      V.timed = { starts, end: clock.end, audio, clock, clips, clip: null, ended: false, shown: -1, onClose: timed.onClose };
       clock.seek(starts[start || 0]);
       clock.play();
     }
@@ -1386,6 +1572,7 @@ const Viewer = (() => {
       const t = T.clock.time();
       T.clock.pause();
       if (T.audio) { T.audio.pause(); T.audio.removeAttribute('src'); T.audio.load(); }
+      stopClip();
       if (T.onClose) T.onClose(t);
     }
     refreshSel();

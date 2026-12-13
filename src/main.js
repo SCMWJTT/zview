@@ -111,6 +111,14 @@ function registerIpc() {
     });
     return r.canceled ? null : r.filePaths[0];
   });
+  ipcMain.handle('video:pick', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Choose video clips',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Video clips', extensions: ['mp4', 'mov', 'm4v', 'webm', 'mkv'] }, { name: 'All files', extensions: ['*'] }]
+    });
+    return r.canceled ? [] : r.filePaths;
+  });
   ipcMain.handle('text:save', async (_e, defaultName, content) => {
     const r = await dialog.showSaveDialog(win, {
       title: 'Save cue list',

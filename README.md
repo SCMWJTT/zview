@@ -14,6 +14,7 @@ Zview is a fast viewer for examining details in high-resolution JPEG images. It 
   - **Start here (M)**: the selected image starts at the play line, then the next image is selected, so you can listen and press M at each change.
   - **Fit to narration length** stretches or shrinks all lengths so the images end with the sound. **Undo** (Ctrl+Z) and redo (Ctrl+Y).
   - **Play show** / **Play from this image** (or double-click an image) runs it full screen.
+- **Video clips (test, 0.3.1)**: **Add clip…** puts clips (MP4, MOV, M4V, WEBM, MKV) at the play line, in their own lane under the images. Each clip shows a small picture from it and is as wide as its length. Drag to move it (snaps to the play line and slide changes); Delete or **Remove clip** takes it off. While a clip's time runs, it plays full screen with no sound instead of the image, then the images carry on. Clips are read whole into memory, so keep them short.
 - A show with narration (marked ♪) plays **on its own**: images change at your times while the narration plays. Zoom and look-around work as always. Left/right click go to the next/previous image and move the narration with it; Space pauses; Esc or middle click exits. Shows without narration are clicked through as before.
 
 ## Version 0.2
