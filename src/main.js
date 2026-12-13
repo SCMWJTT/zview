@@ -103,6 +103,24 @@ function registerIpc() {
     await fsp.writeFile(p.thumb, Buffer.from(thumb));
     return true;
   });
+  ipcMain.handle('audio:pick', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Choose the narration sound file',
+      properties: ['openFile'],
+      filters: [{ name: 'Sound files', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'webm'] }, { name: 'All files', extensions: ['*'] }]
+    });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  ipcMain.handle('text:save', async (_e, defaultName, content) => {
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Save cue list',
+      defaultPath: path.join(app.getPath('documents'), defaultName),
+      filters: [{ name: 'Text', extensions: ['txt'] }]
+    });
+    if (r.canceled || !r.filePath) return null;
+    await fsp.writeFile(r.filePath, '﻿' + content.replace(/\n/g, '\r\n'), 'utf8');
+    return r.filePath;
+  });
   ipcMain.handle('file:exists', (_e, p) => fs.existsSync(p));
   ipcMain.handle('file:reveal', (_e, p) => shell.showItemInFolder(p));
 

@@ -2,6 +2,20 @@
 
 Zview is a fast viewer for examining details in high-resolution JPEG images. It is driven mostly by the mouse. It never changes your original images.
 
+## Version 0.3
+
+- **Timing & narration** for a show. Open it with ⏱ on the show, or the **Timing & narration** button while a show is selected.
+  - The show's images sit end to end on a timeline; each image is as wide as the seconds it shows (5 s to start).
+  - **Drag an image** sideways to change the order. **Click an image** and type its **Length**; later images move along. **Set all** gives every image the same length.
+  - **Cue list…** saves a text file with each image's number, start time, length and name, to record the narration against in another program.
+  - **Import narration…** adds a sound file (MP3, WAV, M4A, OGG, FLAC). Its outline is drawn under the images on the same time scale. The file stays where it is.
+  - **Play** (Space) plays the narration with a moving play line; click the ruler or the sound track to jump.
+  - **Drag a gold line** to move a slide change (the images either side share the time). Shift+drag moves all later images too. Lines snap to the play line.
+  - **Start here (M)**: the selected image starts at the play line, then the next image is selected, so you can listen and press M at each change.
+  - **Fit to narration length** stretches or shrinks all lengths so the images end with the sound. **Undo** (Ctrl+Z) and redo (Ctrl+Y).
+  - **Play show** / **Play from this image** (or double-click an image) runs it full screen.
+- A show with narration (marked ♪) plays **on its own**: images change at your times while the narration plays. Zoom and look-around work as always. Left/right click go to the next/previous image and move the narration with it; Space pauses; Esc or middle click exits. Shows without narration are clicked through as before.
+
 ## Version 0.2
 
 - The window opens at normal size and remembers its size and position.

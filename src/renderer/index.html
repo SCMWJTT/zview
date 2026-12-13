@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <title>Zview</title>
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' zv:; img-src 'self' zv: blob: data:; worker-src 'self' zv:; connect-src 'self' zv:; style-src 'self' 'unsafe-inline'; script-src 'self' zv:" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' zv:; img-src 'self' zv: blob: data:; worker-src 'self' zv:; connect-src 'self' zv:; media-src 'self' zv: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' zv:" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -65,6 +65,7 @@
           <button class="btn ghost" id="selNone">Clear</button>
           <button class="btn ghost" id="addToShow" disabled>Add to show ▾</button>
           <button class="btn ghost hidden" id="removeFromShow" disabled>Remove from show</button>
+          <button class="btn ghost hidden" id="editShow" title="Set how long each image shows, change the order, and add a narration track">Timing &amp; narration</button>
           <button class="btn ghost" id="moreBtn">More ▾</button>
           <button class="btn primary" id="viewBtn">View all</button>
         </div>
@@ -75,9 +76,71 @@
               <button class="linkbtn" id="newShow" title="Make a new, empty show">+ New show</button>
             </div>
             <div id="showList"></div>
-            <div class="muted small shows-tip">Select images, then use <b>Add to show</b>, or drag them onto a show. Double-click a show to play it.</div>
+            <div class="muted small shows-tip">Select images, then use <b>Add to show</b>, or drag them onto a show. Double-click a show to play it. ⏱ sets timing and narration.</div>
           </aside>
           <div class="thumbs" id="thumbs"></div>
+        </div>
+      </section>
+
+      <!-- Show editor: image timing and narration -->
+      <section id="editor" class="screen hidden">
+        <div class="grid-tools ed-tools">
+          <button class="btn ghost" id="edBack">‹ Back to images</button>
+          <span class="ed-title" id="edTitle"></span>
+          <div class="spacer"></div>
+          <button class="btn" id="edPlay" title="Play or pause the narration (Space)">▶ Play</button>
+          <span class="ed-clock mono" id="edClock">0:00.0</span>
+          <label class="muted small slider" title="Zoom the timeline (or Ctrl + wheel)">Zoom <input type="range" id="edZoom" min="0" max="100" value="40" /></label>
+          <button class="btn ghost" id="edUndo" title="Undo (Ctrl+Z)">Undo</button>
+          <button class="btn ghost" id="edCues" title="Save a list of each image's start time and length">Cue list…</button>
+          <button class="btn primary" id="edShow" title="Play the show full screen from the selected image">Play show</button>
+        </div>
+
+        <div class="ed-narr">
+          <span class="muted small">Narration:</span>
+          <span id="edNarrName" class="path"></span>
+          <button class="btn ghost" id="edNarrPick">Import narration…</button>
+          <button class="btn ghost hidden" id="edNarrRemove">Remove</button>
+          <span class="muted small" id="edNarrInfo"></span>
+        </div>
+
+        <div class="tl" id="tl">
+          <div class="tl-inner" id="tlInner">
+            <canvas class="tl-ruler" id="tlRuler"></canvas>
+            <div class="tl-images" id="tlImages"></div>
+            <canvas class="tl-wave" id="tlWave"></canvas>
+            <div class="tl-nowave muted small hidden" id="tlNoWave">No narration yet. Set the image lengths, save the cue list, record the narration elsewhere, then use Import narration.</div>
+            <div class="tl-lines" id="tlLines"></div>
+            <div class="tl-drop hidden" id="tlDrop"></div>
+            <div class="tl-head" id="tlHead"></div>
+          </div>
+        </div>
+
+        <div class="ed-bottom">
+          <div class="ed-prev" id="edPrev"></div>
+          <div class="ed-detail">
+            <div class="ed-name" id="edName"></div>
+            <div class="muted small" id="edWhere"></div>
+            <div class="row">
+              <label class="muted small">Length</label>
+              <input class="text num" id="edLen" type="number" min="0.5" step="0.5" />
+              <span class="muted small">seconds (later images move along)</span>
+            </div>
+            <div class="row">
+              <button class="btn" id="edHere" title="Start the selected image at the play line, then select the next image (M)">Start here (M)</button>
+              <button class="btn ghost" id="edFromHere" title="Play the show full screen from this image">Play from this image</button>
+            </div>
+          </div>
+          <div class="ed-all">
+            <div class="muted small">All images</div>
+            <div class="row">
+              <input class="text num" id="edAllLen" type="number" min="0.5" step="0.5" value="5" />
+              <span class="muted small">seconds</span>
+              <button class="btn ghost" id="edAllApply">Set all</button>
+            </div>
+            <button class="btn ghost" id="edFit" title="Stretch or shrink every image's length so the show ends with the narration">Fit to narration length</button>
+            <div class="muted small ed-help">Drag a gold line to move a slide change. Drag an image to change the order. Click the ruler or the sound track to move the play line. Space: play/pause · M: start selected image here · Ctrl+wheel: zoom.</div>
+          </div>
         </div>
       </section>
     </main>
@@ -97,6 +160,8 @@
       <span id="hudName"></span>
       <span id="hudPos" class="dim"></span>
       <span id="hudZoom" class="dim"></span>
+      <button class="hudbtn hidden" id="hudPlay" title="Pause or play (Space)">Pause</button>
+      <span id="hudTime" class="dim mono hidden"></span>
       <span id="hudNote" class="note"></span>
       <button class="hudbtn" id="hudKeep" title="Keep zoom when moving to the next image (Z)">Keep zoom</button>
     </div>

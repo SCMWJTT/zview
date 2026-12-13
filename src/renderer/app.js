@@ -22,6 +22,7 @@ function status(t) { $('status').textContent = t || ''; }
 function show(screen) {
   $('home').classList.toggle('hidden', screen !== 'home');
   $('grid').classList.toggle('hidden', screen !== 'grid');
+  $('editor').classList.toggle('hidden', screen !== 'editor');
   renderCrumb(screen);
 }
 
@@ -48,19 +49,23 @@ function askText(title, value) {
 function renderCrumb(screen) {
   const c = $('crumb');
   c.innerHTML = '';
-  if (screen === 'grid' && S.col) {
+  if ((screen === 'grid' || screen === 'editor') && S.col) {
     const back = document.createElement('button');
     back.textContent = '‹ Collections';
-    back.onclick = () => goHome();
+    back.onclick = async () => { if (Editor.isOpen()) await Editor.close(true); goHome(); };
     const name = document.createElement('button');
     name.className = 'current';
     name.textContent = S.col.name;
     name.title = 'Rename';
     name.onclick = async () => {
       const v = await askText('Rename collection', S.col.name);
-      if (v) { S.col.name = v; await zv.saveCollection(S.col); renderCrumb('grid'); }
+      if (v) { S.col.name = v; await zv.saveCollection(S.col); renderCrumb(screen); }
     };
     c.append(back, name);
+    if (screen === 'editor') {
+      name.title = 'Back to the images';
+      name.onclick = () => Editor.close();
+    }
   }
 }
 
@@ -197,6 +202,79 @@ async function buildCache(col) {
 }
 $('taskCancel').onclick = () => { S.cancel = true; };
 
+// ---------------- timing, narration and the play clock ----------------
+// A show keeps its image order in sh.items, each image's length in seconds in sh.dur (by image key),
+// and the narration sound file's path in sh.narration.
+const DEFAULT_LEN = 5, MIN_LEN = 0.5;
+function lenOf(sh, k) { const d = sh.dur && sh.dur[k]; return d > 0 ? d : DEFAULT_LEN; }
+function fmtTime(t, tenths = true) {
+  const d = Math.round(Math.max(0, t) * 10);
+  const m = Math.floor(d / 600), s = (d - m * 600) / 10;
+  return m + ':' + (tenths ? s.toFixed(1).padStart(4, '0') : String(Math.floor(s)).padStart(2, '0'));
+}
+
+// Reads a narration file once: a playable copy in memory plus a small outline of its loudness for drawing.
+const Narr = new Map();
+function loadNarration(p) {
+  if (!Narr.has(p)) {
+    Narr.set(p, (async () => {
+      const res = await fetch(fileUrl(p));
+      if (!res.ok) throw new Error('the file could not be opened (' + res.status + ')');
+      const blob = await res.blob();
+      const ac = new AudioContext();
+      let ab;
+      try { ab = await ac.decodeAudioData(await blob.arrayBuffer()); }
+      catch { throw new Error('it is not a sound file Zview can play'); }
+      finally { ac.close(); }
+      const rate = 100, n = Math.ceil(ab.duration * rate), per = ab.sampleRate / rate;
+      const chans = [];
+      for (let c = 0; c < ab.numberOfChannels; c++) chans.push(ab.getChannelData(c));
+      const peaks = new Float32Array(n);
+      let top = 0;
+      for (let i = 0; i < n; i++) {
+        const a = Math.floor(i * per), b = Math.min(ab.length, Math.floor((i + 1) * per));
+        let m = 0;
+        for (const d of chans) for (let j = a; j < b; j++) { const v = d[j] < 0 ? -d[j] : d[j]; if (v > m) m = v; }
+        peaks[i] = m;
+        if (m > top) top = m;
+      }
+      if (top > 0) for (let i = 0; i < n; i++) peaks[i] /= top;
+      return { url: URL.createObjectURL(blob), duration: ab.duration, peaks, rate };
+    })().catch((e) => { Narr.delete(p); throw e; }));
+  }
+  return Narr.get(p);
+}
+
+// Show clock: counts seconds, and keeps the narration (if any) playing at the same point.
+function makeClock(audio) {
+  const c = { playing: false, base: 0, t0: 0, end: Infinity, audio };
+  const dur = () => (audio && isFinite(audio.duration) ? audio.duration : 0);
+  c.time = () => (c.playing ? c.base + (performance.now() - c.t0) / 1000 : c.base);
+  function sync(force) {
+    if (!audio) return;
+    const t = c.time();
+    if (t < dur() - 0.05 || !dur()) {
+      if (force || Math.abs(audio.currentTime - t) > 0.25) { try { audio.currentTime = t; } catch { /* not ready yet */ } }
+      if (c.playing && audio.paused) audio.play().catch(() => {});
+      if (!c.playing && !audio.paused) audio.pause();
+    } else if (!audio.paused) audio.pause();
+  }
+  c.play = () => { if (c.playing) return; c.t0 = performance.now(); c.playing = true; sync(true); };
+  c.pause = () => { c.base = c.time(); c.playing = false; if (audio) audio.pause(); };
+  c.seek = (t) => { c.base = Math.max(0, Math.min(t, c.end)); c.t0 = performance.now(); sync(true); };
+  // Called every screen frame. Lets the sound lead while it plays; returns 'end' when the show is over.
+  c.tick = () => {
+    if (!c.playing) return '';
+    if (audio && !audio.paused && !audio.seeking) {
+      if (Math.abs(audio.currentTime - c.time()) > 0.08) { c.base = audio.currentTime; c.t0 = performance.now(); }
+    } else if (audio && audio.paused && c.time() < dur() - 0.05) sync(false);
+    if (c.time() >= c.end) { c.base = c.end; c.playing = false; if (audio) audio.pause(); return 'end'; }
+    return '';
+  };
+  audio && audio.addEventListener('loadedmetadata', () => sync(true));
+  return c;
+}
+
 // ---------------- grid / list and shows ----------------
 // S.view holds the item numbers shown right now (all images, one show, or images not in any show).
 // S.sel holds selected item numbers. Shows store image keys, so they survive an Update.
@@ -257,10 +335,11 @@ function renderShows() {
   row(NONE, 'Not in a show', notIn);
   if (shows().length) { const sep = document.createElement('div'); sep.className = 'show-sep'; box.appendChild(sep); }
   for (const sh of shows()) {
-    row(sh.id, sh.name, sh.items.length, (el) => {
+    row(sh.id, sh.name, sh.narration ? sh.items.length + ' ♪' : sh.items.length, (el) => {
       el.title = 'Double-click to play';
       for (const [cls, label, tip, fn] of [
         ['', '▶', 'Play this show', () => playShow(sh.id)],
+        ['', '⏱', 'Timing and narration', () => Editor.open(sh.id)],
         ['', '✎', 'Rename', () => renameShow(sh.id)],
         ['del', '✕', 'Delete this show (images are not touched)', () => deleteShow(sh.id)]
       ]) {
@@ -295,6 +374,7 @@ function renderItems() {
   $('sizeBox').classList.toggle('hidden', list);
   const inShow = S.showId !== ALL && S.showId !== NONE;
   $('removeFromShow').classList.toggle('hidden', !inShow);
+  $('editShow').classList.toggle('hidden', !inShow);
 
   if (!S.view.length) {
     const msg = S.showId === NONE ? 'Every image is in at least one show.'
@@ -425,11 +505,17 @@ async function deleteShow(id) {
   status(`Deleted the show "${sh.name}".`);
 }
 
-function playShow(id) {
+// A show with narration plays on its own with its timings; one without is clicked through as before.
+async function playShow(id) {
   const sh = showById(id);
-  const list = sh.items.map((k) => S.keyIdx.get(k)).filter((i) => i !== undefined);
+  const keys = sh.items.filter((k) => S.keyIdx.has(k));
+  const list = keys.map((k) => S.keyIdx.get(k));
   if (!list.length) { status(`The show "${sh.name}" is empty.`); return; }
-  Viewer.open(list, 0);
+  if (!sh.narration) { Viewer.open(list, 0); return; }
+  let narr = null;
+  try { status(`Loading the narration for "${sh.name}"…`); narr = await loadNarration(sh.narration); status(''); }
+  catch (e) { status(`Could not read the narration for "${sh.name}": ${e.message}. Playing to the timings without sound.`); }
+  Viewer.open(list, 0, { durs: keys.map((k) => lenOf(sh, k)), narr });
 }
 
 // ----- pop-up menu -----
@@ -489,6 +575,7 @@ $('thumbs').addEventListener('dragstart', (e) => {
 $('thumbs').addEventListener('dragend', () => { S.drag = null; });
 
 $('viewBtn').onclick = () => {
+  if (!S.sel.size && S.showId !== ALL && S.showId !== NONE) { playShow(S.showId); return; }
   const list = S.sel.size ? selectedInOrder() : S.view.slice();
   Viewer.open(list, 0);
 };
@@ -508,6 +595,7 @@ $('addToShow').onclick = (e) => {
   popMenu(e.currentTarget, entries);
 };
 $('removeFromShow').onclick = () => removeFromShow();
+$('editShow').onclick = () => Editor.open(S.showId);
 $('moreBtn').onclick = (e) => popMenu(e.currentTarget, [
   { label: S.sel.size ? `Save selection as new collection (${S.sel.size})…` : 'Save selection as new collection…', disabled: !S.sel.size, fn: saveSubset },
   { label: 'Update from folder (new or removed images)', fn: updateCol }
@@ -549,7 +637,14 @@ async function updateCol() {
     });
     const keys = new Set(col.items.map((i) => i.key));
     removed = byKey.size - col.items.length + added;
-    for (const sh of shows()) sh.items = [...new Set(sh.items.map((k) => rekey.get(k) || k))].filter((k) => keys.has(k));
+    for (const sh of shows()) {
+      sh.items = [...new Set(sh.items.map((k) => rekey.get(k) || k))].filter((k) => keys.has(k));
+      if (sh.dur) {   // image lengths follow edited files too
+        const nd = {};
+        for (const [k, d] of Object.entries(sh.dur)) { const nk = rekey.get(k) || k; if (keys.has(nk)) nd[nk] = d; }
+        sh.dur = nd;
+      }
+    }
   }
   await buildCache(col);
   await save();
@@ -559,10 +654,533 @@ async function updateCol() {
   if (added || removed || changed) status($('status').textContent + ` Folder changes: ${added} added, ${removed} removed, ${changed} edited.`);
 }
 
+// ---------------- show editor: image timing and narration ----------------
+// The images sit end to end on a timeline (width = seconds). The gold lines between them are the
+// slide changes; the narration's sound outline is drawn underneath on the same time scale.
+const Editor = (() => {
+  const tl = $('tl'), inner = $('tlInner'), ruler = $('tlRuler'), wave = $('tlWave');
+  const imgs = $('tlImages'), lines = $('tlLines'), head = $('tlHead'), drop = $('tlDrop');
+  const E = { sh: null, sel: 0, pps: 40, narr: null, narrErr: '', audio: null, clock: makeClock(null),
+    undo: [], redo: [], raf: 0, saveT: 0, blocks: [], lineEls: [], token: 0, lastT: -1, prevKey: null, nowIdx: -1, btn: '' };
+
+  const keys = () => E.sh.items;
+  const lens = () => keys().map((k) => lenOf(E.sh, k));
+  function starts() { const st = []; let a = 0; for (const d of lens()) { st.push(a); a += d; } return { st, total: a }; }
+  function setLen(k, v) { if (!E.sh.dur) E.sh.dur = {}; E.sh.dur[k] = Math.max(MIN_LEN, Math.round(v * 100) / 100); }
+  const endTime = () => Math.max(starts().total, E.narr ? E.narr.duration : 0);
+  const ppsFromSlider = (v) => 4 * Math.pow(100, v / 100);           // 4 to 400 pixels per second
+  const sliderFromPps = (p) => (100 * Math.log(p / 4)) / Math.log(100);
+  const tAt = (cx) => Math.max(0, (cx - inner.getBoundingClientRect().left) / E.pps);
+  const isOpen = () => !!E.sh;
+
+  // ----- open / close -----
+  async function open(id) {
+    const sh = showById(id);
+    if (!sh) return;
+    if (!S.keyIdx) buildView();
+    sh.items = sh.items.filter((k) => S.keyIdx.has(k));
+    if (!sh.items.length) { status(`The show "${sh.name}" is empty. Add images to it first.`); return; }
+    E.sh = sh; E.sel = 0; E.undo = []; E.redo = []; E.prevKey = null; E.nowIdx = -1;
+    show('editor');
+    $('edTitle').textContent = sh.name;
+    E.pps = ppsFromSlider(+$('edZoom').value);
+    stopSound();
+    E.clock = makeClock(null);
+    build();
+    tl.scrollLeft = 0;
+    cancelAnimationFrame(E.raf);
+    E.raf = requestAnimationFrame(tick);
+    status(`Editing "${sh.name}": ${sh.items.length} images, ${fmtTime(starts().total)}.`);
+    await setNarration(sh.narration || null);
+  }
+
+  async function close(stay) {
+    if (!E.sh) return;
+    cancelAnimationFrame(E.raf);
+    stopSound();
+    E.token++;
+    clearTimeout(E.saveT);
+    await save();
+    const id = E.sh.id;
+    E.sh = null;
+    if (stay) return;
+    show('grid');
+    S.showId = id; S.sel.clear(); S.anchor = null;
+    render();
+  }
+
+  function commit() { clearTimeout(E.saveT); E.saveT = setTimeout(() => save(), 400); }
+
+  // ----- undo -----
+  const snap = () => JSON.stringify({ items: E.sh.items, dur: E.sh.dur || {}, narration: E.sh.narration || null });
+  function snapshot() { E.undo.push(snap()); if (E.undo.length > 200) E.undo.shift(); E.redo = []; }
+  function restore(txt) {
+    const o = JSON.parse(txt);
+    const narrChanged = o.narration !== (E.sh.narration || null);
+    E.sh.items = o.items; E.sh.dur = o.dur;
+    if (o.narration) E.sh.narration = o.narration; else delete E.sh.narration;
+    E.sel = Math.min(E.sel, E.sh.items.length - 1);
+    build(); commit();
+    if (narrChanged) setNarration(o.narration);
+  }
+  function undo() { if (!E.undo.length) { status('Nothing to undo.'); return; } E.redo.push(snap()); restore(E.undo.pop()); status('Undone.'); }
+  function redo() { if (!E.redo.length) return; E.undo.push(snap()); restore(E.redo.pop()); status('Redone.'); }
+
+  // ----- narration -----
+  function stopSound() {
+    E.clock.pause();
+    if (E.audio) { E.audio.pause(); E.audio.removeAttribute('src'); E.audio.load(); E.audio = null; }
+  }
+  async function setNarration(p) {
+    const token = ++E.token;
+    const t = E.clock.time();
+    stopSound();
+    E.narr = null; E.narrErr = '';
+    E.clock = makeClock(null); E.clock.seek(t);
+    place();
+    if (!p) return;
+    $('edNarrInfo').textContent = 'Reading the narration…';
+    try {
+      const n = await loadNarration(p);
+      if (token !== E.token) return;
+      E.narr = n;
+      E.audio = new Audio(n.url);
+      E.audio.preload = 'auto';
+      E.clock = makeClock(E.audio);
+      E.clock.end = endTime();
+      E.clock.seek(t);
+    } catch (e) {
+      if (token !== E.token) return;
+      E.narrErr = 'Could not read the narration: ' + e.message + '.';
+    }
+    place();
+  }
+  async function pickNarration() {
+    const p = await zv.pickAudio();
+    if (!p) return;
+    snapshot();
+    E.sh.narration = p;
+    commit();
+    await setNarration(p);
+    if (E.narr) status(`Narration added (${fmtTime(E.narr.duration)}). Drag the gold lines to where each image should change, or use Fit to narration length first.`);
+  }
+  function removeNarration() {
+    snapshot();
+    delete E.sh.narration;
+    commit();
+    setNarration(null);
+    status('Narration removed from the show. The sound file itself is not touched.');
+  }
+
+  function refreshNarr() {
+    const p = E.sh.narration;
+    $('edNarrName').textContent = p || 'none';
+    $('edNarrName').title = p || '';
+    $('edNarrPick').textContent = p ? 'Change…' : 'Import narration…';
+    $('edNarrRemove').classList.toggle('hidden', !p);
+    $('edFit').disabled = !E.narr;
+    const info = $('edNarrInfo');
+    info.classList.toggle('warn', !!E.narrErr);
+    if (E.narrErr) { info.textContent = E.narrErr; return; }
+    const { total } = starts();
+    const n = keys().length;
+    let t = `${n} image${n === 1 ? '' : 's'} run ${fmtTime(total)}`;
+    if (E.narr) {
+      const d = E.narr.duration - total;
+      t = `Sound ${fmtTime(E.narr.duration)} · ` + t + (Math.abs(d) < 0.05 ? ' · they end together'
+        : d > 0 ? ` · images end ${d.toFixed(1)} s before the sound` : ` · images run ${(-d).toFixed(1)} s past the sound`);
+    }
+    info.textContent = t;
+  }
+
+  // ----- drawing -----
+  function build() {
+    imgs.innerHTML = ''; lines.innerHTML = '';
+    const n = keys().length;
+    E.blocks = keys().map((k, i) => {
+      const it = S.col.items[S.keyIdx.get(k)];
+      const p = S.paths.get(k);
+      const b = document.createElement('div');
+      b.className = 'blk'; b.dataset.i = i; b.title = it.name;
+      if (p && p.ready) b.style.backgroundImage = `url("${fileUrl(p.thumb)}")`;
+      b.innerHTML = '<span class="no"></span><div class="lab"></div>';
+      b.querySelector('.no').textContent = i + 1;
+      b.querySelector('.lab').textContent = it.name;
+      imgs.appendChild(b);
+      return b;
+    });
+    E.lineEls = [];
+    for (let i = 1; i <= n; i++) {
+      const l = document.createElement('div');
+      l.className = 'cl' + (i === n ? ' end' : '');
+      l.dataset.i = i;
+      l.title = i === n ? 'End of the last image: drag to change its length' : 'Slide change: drag to move it (Shift+drag moves all later images too)';
+      lines.appendChild(l);
+      E.lineEls.push(l);
+    }
+    E.nowIdx = -1;
+    place();
+  }
+
+  function place() {
+    const { st, total } = starts();
+    const L = lens(), pps = E.pps;
+    E.blocks.forEach((b, i) => {
+      b.style.left = st[i] * pps + 'px';
+      b.style.width = Math.max(2, L[i] * pps - 2) + 'px';
+      b.classList.toggle('sel', i === E.sel);
+    });
+    E.lineEls.forEach((l, j) => { const i = j + 1; l.style.left = (i < st.length ? st[i] : total) * pps + 'px'; });
+    inner.style.width = Math.max(total, E.narr ? E.narr.duration : 0) * pps + 240 + 'px';
+    $('tlNoWave').classList.toggle('hidden', !!E.narr || !!E.narrErr);
+    E.clock.end = endTime();
+    E.lastT = -1;
+    draw(); detail(); refreshNarr();
+  }
+
+  function canvas(c, W, H) {
+    const dpr = window.devicePixelRatio || 1;
+    c.style.left = tl.scrollLeft + 'px';
+    c.style.width = W + 'px';
+    if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+    const g = c.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return g;
+  }
+  function draw() { drawRuler(); drawWave(); }
+  function drawRuler() {
+    const W = tl.clientWidth, x0 = tl.scrollLeft, pps = E.pps;
+    const g = canvas(ruler, W, 24);
+    g.fillStyle = '#16171c'; g.fillRect(0, 0, W, 24);
+    const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => s * pps >= 70) || 600;
+    const minor = step / 5;
+    const tA = x0 / pps, tB = (x0 + W) / pps;
+    g.strokeStyle = '#4c4f58'; g.lineWidth = 1;
+    if (minor * pps >= 6) {
+      g.beginPath();
+      for (let k = Math.ceil(tA / minor); k * minor <= tB; k++) { const x = Math.round(k * minor * pps - x0) + 0.5; g.moveTo(x, 18); g.lineTo(x, 24); }
+      g.stroke();
+    }
+    g.fillStyle = '#a8aab2'; g.font = '11px "Segoe UI", sans-serif'; g.textBaseline = 'top';
+    g.beginPath();
+    for (let k = Math.ceil(tA / step); k * step <= tB; k++) {
+      const t = k * step, x = Math.round(t * pps - x0) + 0.5;
+      g.moveTo(x, 9); g.lineTo(x, 24);
+      g.fillText(fmtTime(t, step < 1), x + 4, 4);
+    }
+    g.stroke();
+  }
+  function drawWave() {
+    const W = tl.clientWidth, H = 124, x0 = tl.scrollLeft, pps = E.pps;
+    const g = canvas(wave, W, H);
+    g.fillStyle = '#111216'; g.fillRect(0, 0, W, H);
+    if (!E.narr) return;
+    const { peaks, rate, duration } = E.narr;
+    const mid = H / 2, now = E.clock.time();
+    const xEnd = Math.min(W, Math.ceil(duration * pps - x0));
+    g.fillStyle = '#1c1e24'; g.fillRect(0, mid, Math.max(0, xEnd), 1);
+    for (let x = Math.max(0, -x0); x < xEnd; x++) {
+      const t0 = (x0 + x) / pps;
+      const a = Math.floor(t0 * rate), b = Math.max(a + 1, Math.ceil(((x0 + x + 1) / pps) * rate));
+      let m = 0;
+      for (let i = a; i < b && i < peaks.length; i++) if (peaks[i] > m) m = peaks[i];
+      const h = Math.max(0.5, Math.pow(m, 0.75) * (mid - 6));
+      g.fillStyle = t0 < now ? '#c99a5a' : '#6e717b';
+      g.fillRect(x, mid - h, 1, h * 2);
+    }
+  }
+
+  function detail() {
+    const n = keys().length;
+    E.sel = Math.max(0, Math.min(E.sel, n - 1));
+    const i = E.sel, k = keys()[i];
+    const it = S.col.items[S.keyIdx.get(k)];
+    if (E.prevKey !== k) {
+      E.prevKey = k;
+      const p = S.paths.get(k);
+      $('edPrev').style.backgroundImage = p && p.ready ? `url("${fileUrl(p.preview)}")` : '';
+    }
+    const { st } = starts();
+    const L = lens();
+    $('edName').textContent = `${i + 1} of ${n}  ·  ${it.name}`;
+    $('edWhere').textContent = `Shows from ${fmtTime(st[i])} to ${fmtTime(st[i] + L[i])}`;
+    if (document.activeElement !== $('edLen')) $('edLen').value = L[i];
+    $('edHere').disabled = i === 0;
+  }
+
+  function select(i) {
+    E.sel = Math.max(0, Math.min(i, keys().length - 1));
+    E.blocks.forEach((b, j) => b.classList.toggle('sel', j === E.sel));
+    detail();
+    const b = E.blocks[E.sel];
+    if (b) {
+      const l = b.offsetLeft, r = l + b.offsetWidth;
+      if (l < tl.scrollLeft) tl.scrollLeft = l - 20;
+      else if (r > tl.scrollLeft + tl.clientWidth) tl.scrollLeft = Math.min(l - 20, r - tl.clientWidth + 20);
+    }
+  }
+
+  // Runs every screen frame while the editor is open: play line, clock and the current image.
+  function tick() {
+    E.raf = requestAnimationFrame(tick);
+    E.clock.tick();
+    const t = E.clock.time();
+    head.style.left = t * E.pps + 'px';
+    const d = Math.round(t * 10);
+    if (d !== E.lastT) {
+      E.lastT = d;
+      $('edClock').textContent = fmtTime(t) + ' / ' + fmtTime(endTime());
+      const { st } = starts();
+      let now = 0;
+      while (now + 1 < st.length && st[now + 1] <= t) now++;
+      if (t >= starts().total) now = -1;
+      if (now !== E.nowIdx) {
+        if (E.blocks[E.nowIdx]) E.blocks[E.nowIdx].classList.remove('now');
+        if (E.blocks[now]) E.blocks[now].classList.add('now');
+        E.nowIdx = now;
+      }
+      if (E.narr) drawWave();
+    }
+    const btn = E.clock.playing ? '❚❚ Pause' : '▶ Play';
+    if (btn !== E.btn) { E.btn = btn; $('edPlay').textContent = btn; }
+    if (E.clock.playing) {
+      const x = t * E.pps;
+      if (x > tl.scrollLeft + tl.clientWidth - 40 || x < tl.scrollLeft) tl.scrollLeft = Math.max(0, x - 80);
+    }
+  }
+
+  function togglePlay() {
+    if (E.clock.playing) { E.clock.pause(); return; }
+    E.clock.end = endTime();
+    if (E.clock.time() >= E.clock.end - 0.05) E.clock.seek(0);
+    E.clock.play();
+  }
+
+  // ----- actions -----
+  // M / Start here: the selected image starts at the play line; it keeps its length and later images move along.
+  function startHere() {
+    const i = E.sel, n = keys().length;
+    if (i <= 0) { status('The first image always starts at 0:00. Select a later image, then press M at the moment it should appear.'); return; }
+    const { st } = starts();
+    const t = E.clock.time();
+    if (t < st[i - 1] + MIN_LEN) { status(`Image ${i + 1} must start after ${fmtTime(st[i - 1] + MIN_LEN)}, when image ${i} has had at least ${MIN_LEN} s. Move the play line later first.`); return; }
+    snapshot();
+    setLen(keys()[i - 1], t - st[i - 1]);
+    status(`Image ${i + 1} now starts at ${fmtTime(t)}. Later images moved along with it.`);
+    place();
+    select(i + 1 < n ? i + 1 : i);
+    commit();
+  }
+  function playFrom(i) {
+    E.clock.pause();
+    const list = keys().map((k) => S.keyIdx.get(k));
+    Viewer.open(list, i, { durs: lens(), narr: E.narr, onClose: (t) => E.clock.seek(t) });
+  }
+  function setLength() {
+    const v = parseFloat($('edLen').value);
+    if (!(v > 0)) { detail(); return; }
+    snapshot();
+    setLen(keys()[E.sel], v);
+    place(); commit();
+    status(`Image ${E.sel + 1} now shows for ${lenOf(E.sh, keys()[E.sel])} s. The show runs ${fmtTime(starts().total)}.`);
+  }
+  function setAll() {
+    const v = parseFloat($('edAllLen').value);
+    if (!(v > 0)) return;
+    snapshot();
+    for (const k of keys()) setLen(k, v);
+    place(); commit();
+    status(`All ${keys().length} images now show for ${Math.max(MIN_LEN, v)} s each. The show runs ${fmtTime(starts().total)}.`);
+  }
+  function fit() {
+    if (!E.narr) return;
+    const { total } = starts();
+    const f = E.narr.duration / total;
+    snapshot();
+    for (const k of keys()) setLen(k, lenOf(E.sh, k) * f);
+    place(); commit();
+    status(`Spread the ${keys().length} images over the narration (${fmtTime(E.narr.duration)}); each length was multiplied by ${f.toFixed(2)}. Now the show runs ${fmtTime(starts().total)}.`);
+  }
+  async function cueList() {
+    const { st, total } = starts();
+    const L = lens(), sh = E.sh;
+    const head = ['#', 'Start', 'Length', 'Image'];
+    const rows = keys().map((k, i) => [String(i + 1), fmtTime(st[i]), L[i].toFixed(1) + ' s', S.col.items[S.keyIdx.get(k)].name]);
+    const w = head.map((h, c) => Math.max(h.length, ...rows.map((r) => r[c].length)));
+    const line = (r) => r.map((v, c) => (c === 3 ? v : v.padEnd(w[c]))).join('   ');
+    const text = [
+      `Show: ${sh.name}`,
+      `Collection: ${S.col.name}`,
+      `Images: ${rows.length}, running ${fmtTime(total)}`,
+      `Narration: ${sh.narration ? sh.narration + (E.narr ? ` (${fmtTime(E.narr.duration)})` : '') : 'none yet'}`,
+      `Saved by Zview ${S.info.version} on ${new Date().toLocaleString()}`,
+      '',
+      line(head),
+      ...rows.map(line),
+      '',
+      `End      ${fmtTime(total)}`
+    ].join('\n') + '\n';
+    const safe = sh.name.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'Show';
+    const p = await zv.saveText(`${safe} cue list.txt`, text);
+    status(p ? `Saved the cue list (${rows.length} images, ${fmtTime(total)}) to ${p}` : 'Cue list not saved.');
+  }
+
+  // ----- mouse on the timeline -----
+  tl.addEventListener('scroll', () => draw());
+  window.addEventListener('resize', () => { if (E.sh) draw(); });
+  tl.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (e.ctrlKey) {
+      const x = e.clientX - tl.getBoundingClientRect().left;
+      const t = (tl.scrollLeft + x) / E.pps;
+      zoomTo(E.pps * Math.pow(1.0015, -e.deltaY));
+      tl.scrollLeft = t * E.pps - x;
+      draw();
+    } else tl.scrollLeft += e.deltaY + e.deltaX;
+  }, { passive: false });
+  function zoomTo(p) {
+    E.pps = Math.max(4, Math.min(400, p));
+    $('edZoom').value = sliderFromPps(E.pps);
+    place();
+  }
+  $('edZoom').oninput = (e) => {
+    const W = tl.clientWidth, tc = (tl.scrollLeft + W / 2) / E.pps;
+    zoomTo(ppsFromSlider(+e.target.value));
+    tl.scrollLeft = tc * E.pps - W / 2;
+    draw();
+  };
+
+  function follow(el, id, move, end) {
+    el.setPointerCapture(id);
+    const up = (ev) => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      end(ev);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  }
+  function edgeScroll(ev) {
+    const r = tl.getBoundingClientRect();
+    if (ev.clientX > r.right - 30) tl.scrollLeft += 20;
+    else if (ev.clientX < r.left + 30) tl.scrollLeft -= 20;
+  }
+
+  tl.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !E.sh) return;
+    const line = e.target.closest('.cl');
+    const blk = e.target.closest('.blk');
+    if (line) {
+      // Move one slide change. The images either side share the time; with Shift, later images move along instead.
+      e.preventDefault();
+      const i = +line.dataset.i, n = keys().length;
+      const { st } = starts();
+      const L = lens();
+      const kA = keys()[i - 1], kB = i < n ? keys()[i] : null;
+      const startA = st[i - 1], endB = kB ? st[i] + L[i] : 0;
+      let moved = false;
+      snapshot();
+      line.classList.add('on');
+      follow(line, e.pointerId, (ev) => {
+        moved = true;
+        edgeScroll(ev);
+        let t = tAt(ev.clientX);
+        const now = E.clock.time();
+        if (Math.abs(t - now) * E.pps < 8) t = now;                // snaps to the play line
+        if (kB && !ev.shiftKey) {
+          t = Math.min(endB - MIN_LEN, Math.max(startA + MIN_LEN, t));
+          setLen(kA, t - startA); setLen(kB, endB - t);
+        } else setLen(kA, Math.max(MIN_LEN, t - startA));
+        place();
+        status(i < n ? `Image ${i + 1} starts at ${fmtTime(starts().st[i])}` : `The show ends at ${fmtTime(starts().total)}`);
+      }, () => {
+        line.classList.remove('on');
+        if (moved) commit(); else E.undo.pop();
+      });
+      return;
+    }
+    if (blk) {
+      // Click selects; drag sideways changes the order.
+      const i = +blk.dataset.i, x0 = e.clientX;
+      let dragging = false, dest = -1;
+      select(i);
+      follow(blk, e.pointerId, (ev) => {
+        if (!dragging && Math.abs(ev.clientX - x0) < 6) return;
+        dragging = true;
+        blk.classList.add('drag');
+        edgeScroll(ev);
+        const t = tAt(ev.clientX);
+        const { st, total } = starts();
+        const L = lens();
+        dest = st.length;
+        for (let j = 0; j < st.length; j++) if (t < st[j] + L[j] / 2) { dest = j; break; }
+        drop.classList.remove('hidden');
+        drop.style.left = (dest < st.length ? st[dest] : total) * E.pps + 'px';
+      }, () => {
+        blk.classList.remove('drag');
+        drop.classList.add('hidden');
+        if (!dragging || dest < 0 || dest === i || dest === i + 1) return;
+        snapshot();
+        const k = keys().splice(i, 1)[0];
+        const to = dest > i ? dest - 1 : dest;
+        keys().splice(to, 0, k);
+        E.sel = to;
+        build(); commit();
+        status(`Moved image to position ${to + 1}. Its length stays ${lenOf(E.sh, k)} s.`);
+      });
+      return;
+    }
+    // Anywhere else (ruler, sound track): move the play line, and keep following while the button is held.
+    E.clock.seek(tAt(e.clientX));
+    E.lastT = -1;
+    follow(tl, e.pointerId, (ev) => { E.clock.seek(tAt(ev.clientX)); E.lastT = -1; }, () => {});
+  });
+  tl.addEventListener('dblclick', (e) => { const b = e.target.closest('.blk'); if (b) playFrom(+b.dataset.i); });
+
+  // ----- buttons and keys -----
+  $('edBack').onclick = () => close();
+  $('edPlay').onclick = () => togglePlay();
+  $('edUndo').onclick = () => undo();
+  $('edCues').onclick = () => cueList();
+  $('edShow').onclick = () => playFrom(E.sel);
+  $('edFromHere').onclick = () => playFrom(E.sel);
+  $('edHere').onclick = () => startHere();
+  $('edNarrPick').onclick = () => pickNarration();
+  $('edNarrRemove').onclick = () => removeNarration();
+  $('edLen').onchange = () => setLength();
+  $('edAllApply').onclick = () => setAll();
+  $('edFit').onclick = () => fit();
+  // Buttons give focus back so Space always means play/pause.
+  $('editor').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) b.blur(); });
+
+  window.addEventListener('keydown', (e) => {
+    if (!E.sh || !$('viewer').classList.contains('hidden') || !$('modal').classList.contains('hidden')) return;
+    const typing = e.target.tagName === 'INPUT' && e.target.type !== 'range';
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && (e.key === 'z' || e.key === 'Z')) { if (typing) return; e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+    if (ctrl && (e.key === 'y' || e.key === 'Y')) { if (typing) return; e.preventDefault(); redo(); return; }
+    if (typing) { if (e.key === 'Enter') e.target.blur(); return; }
+    switch (e.key) {
+      case ' ': togglePlay(); break;
+      case 'm': case 'M': startHere(); break;
+      case 'ArrowRight': select(E.sel + 1); break;
+      case 'ArrowLeft': select(E.sel - 1); break;
+      case 'Home': E.clock.seek(0); tl.scrollLeft = 0; break;
+      case 'Enter': playFrom(E.sel); break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+
+  return { open, close, isOpen };
+})();
+
 // ---------------- viewer ----------------
 const Viewer = (() => {
   const v = $('viewer'), stage = $('stage');
-  const V = { open: false, list: [], pos: 0, slots: new Map(), z: 1, mx: 0, my: 0, cur: null, snap: true, keep: false, raf: 0, wasFull: false, idleT: 0, hintT: 0, loadToken: 0 };
+  const V = { open: false, list: [], pos: 0, slots: new Map(), z: 1, mx: 0, my: 0, cur: null, snap: true, keep: false, raf: 0, wasFull: false, idleT: 0, hintT: 0, loadToken: 0, timed: null };
   const ZOOM_MAX_NATIVE = 4;  // up to 4 screen pixels per image pixel
   const EDGE = 0.03;          // small margin so the image edge is reached before the screen edge
 
@@ -604,6 +1222,40 @@ const Viewer = (() => {
     slot.el.remove();
   }
 
+  // Timed shows: which image belongs at time t, and moving the show clock with clicks and keys.
+  function posAt(t) {
+    const st = V.timed.starts;
+    let i = 0;
+    while (i + 1 < st.length && st[i + 1] <= t + 1e-6) i++;
+    return i;
+  }
+  function jump(p) {
+    const T = V.timed;
+    if (T) {
+      const q = wrap(p);
+      T.clock.seek(T.starts[q]);
+      if (T.ended) { T.ended = false; T.clock.play(); }
+      timeHud(true);
+    }
+    go(p);
+  }
+  function togglePlay() {
+    const T = V.timed;
+    if (!T) return;
+    if (T.clock.playing) T.clock.pause();
+    else { if (T.ended) { T.ended = false; T.clock.seek(0); go(0); } T.clock.play(); }
+    timeHud(true);
+  }
+  function timeHud(force) {
+    const T = V.timed;
+    const t = T.clock.time();
+    const d = Math.round(t * 10);
+    if (!force && d === T.shown) return;
+    T.shown = d;
+    $('hudTime').textContent = fmtTime(t) + ' / ' + fmtTime(T.end) + (T.ended ? ' · end' : T.clock.playing ? '' : ' · paused');
+    $('hudPlay').textContent = T.clock.playing ? 'Pause' : 'Play';
+  }
+
   function go(p) {
     V.pos = wrap(p);
     const want = [V.pos, V.pos + 1, V.pos + 2, V.pos - 1].map(wrap);
@@ -637,6 +1289,13 @@ const Viewer = (() => {
 
   function frame(ts) {
     V.raf = requestAnimationFrame(frame);
+    if (V.timed) {
+      const T = V.timed;
+      if (T.clock.tick() === 'end') T.ended = true;
+      const p = posAt(T.clock.time());
+      if (p !== V.pos) go(p);
+      timeHud(false);
+    }
     const s = V.slots.get(V.pos);
     if (!s || !s.w) return;
     const W = stage.clientWidth, H = stage.clientHeight;
@@ -676,9 +1335,28 @@ const Viewer = (() => {
     V.idleT = setTimeout(() => v.classList.add('idle'), 1500);
   }
 
-  async function open(list, start) {
+  // timed (optional): { durs: seconds per image, narr: loaded narration or null, onClose(t) }
+  async function open(list, start, timed) {
     if (!list.length) return;
     V.list = list; V.open = true; V.cur = null; V.last = 0;
+    V.timed = null;
+    if (timed) {
+      const starts = [];
+      let acc = 0;
+      for (const d of timed.durs) { starts.push(acc); acc += d; }
+      const audio = timed.narr ? new Audio(timed.narr.url) : null;
+      const clock = makeClock(audio);
+      clock.end = Math.max(acc, timed.narr ? timed.narr.duration : 0);
+      V.timed = { starts, end: clock.end, audio, clock, ended: false, shown: -1, onClose: timed.onClose };
+      clock.seek(starts[start || 0]);
+      clock.play();
+    }
+    $('hudPlay').classList.toggle('hidden', !V.timed);
+    $('hudTime').classList.toggle('hidden', !V.timed);
+    $('hint').textContent = V.timed
+      ? 'Plays on its own · Space: pause · Wheel: zoom · Left click: next · Right click: previous · Esc or middle click: back'
+      : 'Wheel: zoom · Move: look around · Left click: next · Right click: previous · Esc or middle click: back';
+    if (V.timed) timeHud(true);
     v.classList.remove('hidden');
     const rect = stage.getBoundingClientRect();
     V.mx = rect.width / 2; V.my = rect.height / 2;
@@ -702,6 +1380,14 @@ const Viewer = (() => {
     V.slots.clear();
     v.classList.add('hidden');
     if (V.wasFull) zv.fullscreen(false);
+    if (V.timed) {
+      const T = V.timed;
+      V.timed = null;
+      const t = T.clock.time();
+      T.clock.pause();
+      if (T.audio) { T.audio.pause(); T.audio.removeAttribute('src'); T.audio.load(); }
+      if (T.onClose) T.onClose(t);
+    }
     refreshSel();
     const t = $('thumbs').querySelector(`.item[data-i="${S.lastViewed}"]`);
     if (t) t.scrollIntoView({ block: 'nearest' });
@@ -727,18 +1413,21 @@ const Viewer = (() => {
   v.addEventListener('mousedown', (e) => {
     if (!V.open || e.target.closest('.hudbtn')) return;
     if (e.button === 1) { e.preventDefault(); close(); }
-    else if (e.button === 0) go(V.pos + 1);
-    else if (e.button === 2) go(V.pos - 1);
+    else if (e.button === 0) jump(V.pos + 1);
+    else if (e.button === 2) jump(V.pos - 1);
   });
   v.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); close(); } });
   v.addEventListener('contextmenu', (e) => e.preventDefault());
   $('hudKeep').onclick = () => { V.keep = !V.keep; hud(); };
+  $('hudPlay').onclick = () => togglePlay();
 
   window.addEventListener('keydown', (e) => {
     if (!V.open) return;
     switch (e.key) {
-      case 'ArrowRight': case ' ': case 'PageDown': go(V.pos + 1); break;
-      case 'ArrowLeft': case 'Backspace': case 'PageUp': go(V.pos - 1); break;
+      case ' ': if (V.timed) togglePlay(); else jump(V.pos + 1); break;
+      case 'p': case 'P': togglePlay(); break;
+      case 'ArrowRight': case 'PageDown': jump(V.pos + 1); break;
+      case 'ArrowLeft': case 'Backspace': case 'PageUp': jump(V.pos - 1); break;
       case 'Escape': close(); break;
       case 'f': case 'F': case 'F11': zv.fullscreen(); break;
       case 'z': case 'Z': V.keep = !V.keep; hud(); break;

@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('zv', {
   scan: call('folder:scan'),
   cachePaths: call('cache:paths'),
   cacheWrite: call('cache:write'),
+  pickAudio: call('audio:pick'),
+  saveText: call('text:save'),
   exists: call('file:exists'),
   reveal: call('file:reveal'),
   listCollections: call('col:list'),
