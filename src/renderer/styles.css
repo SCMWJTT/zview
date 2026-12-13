@@ -98,19 +98,70 @@ h2 { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
 .empty { color: var(--text3); padding: 20px 0; }
 .cache-line { margin-top: 30px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
-/* grid */
+/* grid screen */
 #grid { display: flex; flex-direction: column; }
 .grid-tools { display: flex; align-items: center; gap: 6px; padding: 10px 14px; }
-.thumbs { flex: 1; overflow-y: auto; padding: 4px 14px 20px; display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--ts), 1fr)); gap: 8px; align-content: start; }
-.tile { position: relative; aspect-ratio: 1; background: var(--bg0); border-radius: 6px; overflow: hidden; cursor: pointer; }
-.tile img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
-.tile .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 8px 5px; font-size: 11px; color: var(--text2); background: linear-gradient(transparent, rgba(0,0,0,.7)); opacity: 0; transition: opacity .15s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid-body { flex: 1; min-height: 0; display: flex; }
+.seg { display: flex; background: var(--bg2); border-radius: 6px; padding: 2px; margin-right: 6px; }
+.seg button { background: none; border: 0; border-radius: 5px; padding: 4px 12px; color: var(--text3); }
+.seg button.on { background: var(--bg4); color: var(--text); }
+
+/* shows sidebar */
+.shows { width: 220px; flex: none; overflow-y: auto; padding: 4px 8px 16px 12px; }
+.shows-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 6px 8px; color: var(--text3); font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; }
+.shows-head .linkbtn { text-transform: none; letter-spacing: 0; font-size: 12px; }
+.show { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; cursor: pointer; color: var(--text2); }
+.show:hover { background: var(--bg2); }
+.show.on { background: var(--bg3); color: var(--text); }
+.show.drop { box-shadow: inset 0 0 0 1.5px var(--accent); background: var(--accent-soft); }
+.show .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.show .ct { color: var(--text3); font-size: 11.5px; }
+.show .act { display: none; background: none; border: 0; color: var(--text3); padding: 0 3px; font-size: 12px; }
+.show:hover .act { display: inline; }
+.show:hover .ct { display: none; }
+.show .act:hover { color: var(--accent2); }
+.show .act.del:hover { color: var(--bad); }
+.show-sep { height: 1px; background: var(--bg3); margin: 8px 6px; }
+.shows-tip { padding: 14px 8px 0; line-height: 1.5; }
+.shows-tip b { color: var(--text2); font-weight: 600; }
+
+/* thumbnails: fixed-size square cells so they never crop or touch */
+.thumbs { flex: 1; min-width: 0; overflow-y: auto; padding: 4px 14px 20px 6px; display: grid;
+  grid-template-columns: repeat(auto-fill, var(--ts)); grid-auto-rows: var(--ts); gap: 10px;
+  justify-content: start; align-content: start; }
+.tile { position: relative; width: var(--ts); height: var(--ts); background: var(--bg2); border-radius: 6px; overflow: hidden; cursor: pointer; }
+.tile img { position: absolute; inset: 6px; width: calc(100% - 12px); height: calc(100% - 12px); object-fit: contain; display: block; pointer-events: none; }
+.tile .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 8px 5px; font-size: 11px; color: var(--text2); background: linear-gradient(transparent, rgba(0,0,0,.75)); opacity: 0; transition: opacity .15s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile:hover .cap { opacity: 1; }
+.tile .badge { position: absolute; top: 6px; left: 6px; font-size: 10.5px; line-height: 1; padding: 3px 6px; border-radius: 4px; background: rgba(11,12,14,.8); color: var(--text2); }
 .tile.sel { box-shadow: inset 0 0 0 2px var(--accent); }
 .tile.sel::after { content: ''; position: absolute; top: 7px; right: 7px; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); }
 .tile.last { box-shadow: inset 0 0 0 2px var(--text3); }
 .tile.sel.last { box-shadow: inset 0 0 0 2px var(--accent); }
 .tile.missing img { opacity: .2; }
+
+/* list view */
+.thumbs.list { display: block; padding-right: 14px; }
+.lrow { display: grid; grid-template-columns: 64px minmax(160px, 2fr) 110px minmax(120px, 2fr) minmax(100px, 1.4fr); align-items: center; gap: 14px; height: 60px; padding: 0 10px; border-radius: 6px; cursor: pointer; color: var(--text2); }
+.lrow:nth-child(even) { background: rgba(255,255,255,.015); }
+.lrow:hover { background: var(--bg2); }
+.lrow img { width: 64px; height: 52px; object-fit: contain; display: block; pointer-events: none; }
+.lrow .c { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lrow .nm { color: var(--text); }
+.lrow .dim, .lrow .fd, .lrow .sh { font-size: 12px; color: var(--text3); }
+.lrow.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.lrow.last { box-shadow: inset 3px 0 0 var(--text3); }
+.lrow.sel.last { box-shadow: inset 3px 0 0 var(--accent); }
+.lrow.missing img { opacity: .2; }
+.lhead { display: grid; grid-template-columns: 64px minmax(160px, 2fr) 110px minmax(120px, 2fr) minmax(100px, 1.4fr); gap: 14px; padding: 6px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text4); position: sticky; top: 0; background: var(--bg1); z-index: 1; }
+.thumbs .empty { grid-column: 1 / -1; padding: 30px 10px; }
+
+/* pop-up menu */
+.menu { position: fixed; z-index: 120; min-width: 200px; max-height: 60vh; overflow-y: auto; background: var(--bg3); border-radius: 8px; padding: 4px; box-shadow: var(--shadow); }
+.menu button { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 5px; padding: 7px 12px; color: var(--text); white-space: nowrap; }
+.menu button:hover { background: var(--bg5); }
+.menu button:disabled { color: var(--text4); background: none; cursor: default; }
+.menu .sep { height: 1px; background: var(--bg5); margin: 4px 6px; }
 
 /* viewer */
 .viewer { position: fixed; inset: 0; background: #000; z-index: 50; overflow: hidden; }

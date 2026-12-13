@@ -57,14 +57,28 @@
         <div class="grid-tools">
           <span class="muted small" id="gridInfo"></span>
           <div class="spacer"></div>
-          <label class="muted small slider">Size <input type="range" id="thumbSize" min="110" max="420" value="200" /></label>
+          <div class="seg" title="Grid or list">
+            <button id="modeGrid" class="on">Grid</button><button id="modeList">List</button>
+          </div>
+          <label class="muted small slider" id="sizeBox">Size <input type="range" id="thumbSize" min="110" max="420" value="200" /></label>
           <button class="btn ghost" id="selAll">Select all</button>
           <button class="btn ghost" id="selNone">Clear</button>
-          <button class="btn ghost" id="saveSubset" disabled>Save selection as collection…</button>
-          <button class="btn ghost" id="updateCol">Update</button>
+          <button class="btn ghost" id="addToShow" disabled>Add to show ▾</button>
+          <button class="btn ghost hidden" id="removeFromShow" disabled>Remove from show</button>
+          <button class="btn ghost" id="moreBtn">More ▾</button>
           <button class="btn primary" id="viewBtn">View all</button>
         </div>
-        <div class="thumbs" id="thumbs"></div>
+        <div class="grid-body">
+          <aside class="shows">
+            <div class="shows-head">
+              <span>Shows</span>
+              <button class="linkbtn" id="newShow" title="Make a new, empty show">+ New show</button>
+            </div>
+            <div id="showList"></div>
+            <div class="muted small shows-tip">Select images, then use <b>Add to show</b>, or drag them onto a show. Double-click a show to play it.</div>
+          </aside>
+          <div class="thumbs" id="thumbs"></div>
+        </div>
       </section>
     </main>
 
@@ -88,6 +102,9 @@
     </div>
     <div class="hint" id="hint">Wheel: zoom · Move: look around · Left click: next · Right click: previous · Esc or middle click: back</div>
   </div>
+
+  <!-- Pop-up menu -->
+  <div id="menu" class="menu hidden"></div>
 
   <!-- Simple dialog -->
   <div id="modal" class="modal hidden">

@@ -197,13 +197,21 @@ async function buildCache(col) {
 }
 $('taskCancel').onclick = () => { S.cancel = true; };
 
-// ---------------- grid ----------------
+// ---------------- grid / list and shows ----------------
+// S.view holds the item numbers shown right now (all images, one show, or images not in any show).
+// S.sel holds selected item numbers. Shows store image keys, so they survive an Update.
+const ALL = null, NONE = '__none';
+
+function shows() { if (!S.col.shows) S.col.shows = []; return S.col.shows; }
+function showById(id) { return shows().find((s) => s.id === id) || null; }
+function save() { return zv.saveCollection(S.col); }
+
 async function openCollection(id) {
   S.col = await zv.getCollection(id);
-  S.sel.clear(); S.anchor = null; S.lastViewed = null;
+  S.sel.clear(); S.anchor = null; S.lastViewed = null; S.showId = ALL;
   show('grid');
   await loadPaths();
-  renderGrid();
+  render();
 }
 
 async function loadPaths() {
@@ -211,99 +219,345 @@ async function loadPaths() {
   S.paths = new Map(paths.map((p) => [p.key, p]));
 }
 
-function renderGrid() {
-  const box = $('thumbs');
+function buildView() {
+  S.keyIdx = new Map(S.col.items.map((it, i) => [it.key, i]));
+  S.inShows = new Map();
+  for (const sh of shows()) for (const k of sh.items) {
+    if (!S.inShows.has(k)) S.inShows.set(k, []);
+    S.inShows.get(k).push(sh.name);
+  }
+  if (S.showId && S.showId !== NONE && !showById(S.showId)) S.showId = ALL;
+  if (S.showId === ALL) S.view = S.col.items.map((_, i) => i);
+  else if (S.showId === NONE) S.view = S.col.items.map((_, i) => i).filter((i) => !S.inShows.has(S.col.items[i].key));
+  else S.view = showById(S.showId).items.map((k) => S.keyIdx.get(k)).filter((i) => i !== undefined);
+}
+
+function render() {
+  buildView();
+  renderShows();
+  renderItems();
+}
+
+function renderShows() {
+  const box = $('showList');
   box.innerHTML = '';
+  const notIn = S.col.items.filter((it) => !S.inShows.has(it.key)).length;
+  const row = (id, name, count, extra) => {
+    const el = document.createElement('div');
+    el.className = 'show' + (S.showId === id ? ' on' : '');
+    el.innerHTML = '<span class="nm"></span><span class="ct"></span>';
+    el.querySelector('.nm').textContent = name;
+    el.querySelector('.ct').textContent = count;
+    el.onclick = () => selectShow(id);
+    if (extra) extra(el);
+    box.appendChild(el);
+    return el;
+  };
+  row(ALL, 'All images', S.col.items.length);
+  row(NONE, 'Not in a show', notIn);
+  if (shows().length) { const sep = document.createElement('div'); sep.className = 'show-sep'; box.appendChild(sep); }
+  for (const sh of shows()) {
+    row(sh.id, sh.name, sh.items.length, (el) => {
+      el.title = 'Double-click to play';
+      for (const [cls, label, tip, fn] of [
+        ['', '▶', 'Play this show', () => playShow(sh.id)],
+        ['', '✎', 'Rename', () => renameShow(sh.id)],
+        ['del', '✕', 'Delete this show (images are not touched)', () => deleteShow(sh.id)]
+      ]) {
+        const b = document.createElement('button');
+        b.className = 'act ' + cls; b.textContent = label; b.title = tip;
+        b.onclick = (e) => { e.stopPropagation(); fn(); };
+        el.appendChild(b);
+      }
+      el.ondblclick = () => playShow(sh.id);
+      // Drop target for dragged images.
+      el.addEventListener('dragover', (e) => { if (S.drag) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; el.classList.add('drop'); } });
+      el.addEventListener('dragleave', () => el.classList.remove('drop'));
+      el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('drop'); if (S.drag) addToShow(sh.id, S.drag); S.drag = null; });
+    });
+  }
+}
+
+function folderOf(it) {
+  const dir = it.path.slice(0, Math.max(it.path.lastIndexOf('\\'), it.path.lastIndexOf('/')));
+  const root = S.col.source && S.col.source.folder;
+  if (root && dir.toLowerCase().startsWith(root.toLowerCase())) return dir.slice(root.length).replace(/^[\\/]+/, '');
+  return dir;
+}
+
+function renderItems() {
+  const box = $('thumbs');
+  const list = S.mode === 'list';
+  box.classList.toggle('list', list);
+  box.innerHTML = '';
+  $('modeGrid').classList.toggle('on', !list);
+  $('modeList').classList.toggle('on', list);
+  $('sizeBox').classList.toggle('hidden', list);
+  const inShow = S.showId !== ALL && S.showId !== NONE;
+  $('removeFromShow').classList.toggle('hidden', !inShow);
+
+  if (!S.view.length) {
+    const msg = S.showId === NONE ? 'Every image is in at least one show.'
+      : inShow ? 'This show is empty. Go to All images, select some, and use Add to show.' : 'No images in this collection.';
+    box.innerHTML = `<div class="empty">${msg}</div>`;
+    refreshSel();
+    return;
+  }
   const frag = document.createDocumentFragment();
-  S.col.items.forEach((it, i) => {
+  if (list) {
+    const h = document.createElement('div');
+    h.className = 'lhead';
+    h.innerHTML = '<span></span><span>Name</span><span>Size</span><span>Folder</span><span>Shows</span>';
+    frag.appendChild(h);
+  }
+  S.view.forEach((i, v) => {
+    const it = S.col.items[i];
     const p = S.paths.get(it.key);
-    const t = document.createElement('div');
-    t.className = 'tile' + (p && p.ready ? '' : ' missing');
-    t.dataset.i = i;
+    const el = document.createElement('div');
+    el.className = (list ? 'lrow' : 'tile') + ' item' + (p && p.ready ? '' : ' missing');
+    el.dataset.i = i; el.dataset.v = v;
+    el.draggable = true;
     const img = document.createElement('img');
-    img.loading = 'lazy'; img.decoding = 'async';
+    img.loading = 'lazy'; img.decoding = 'async'; img.draggable = false;
     if (p && p.ready) img.src = fileUrl(p.thumb);
-    const cap = document.createElement('div');
-    cap.className = 'cap'; cap.textContent = it.name;
-    t.append(img, cap);
-    frag.appendChild(t);
+    const names = S.inShows.get(it.key) || [];
+    if (list) {
+      el.appendChild(img);
+      for (const [cls, txt] of [['nm', it.name], ['dim', it.w ? `${it.w} × ${it.h}` : ''], ['fd', folderOf(it)], ['sh', names.join(', ')]]) {
+        const c = document.createElement('span');
+        c.className = 'c ' + cls; c.textContent = txt; c.title = txt;
+        el.appendChild(c);
+      }
+    } else {
+      const cap = document.createElement('div');
+      cap.className = 'cap'; cap.textContent = it.name;
+      el.append(img, cap);
+      if (names.length && !inShow) {
+        const b = document.createElement('span');
+        b.className = 'badge'; b.textContent = names.length === 1 ? names[0] : names.length + ' shows';
+        b.title = names.join(', ');
+        el.appendChild(b);
+      }
+    }
+    frag.appendChild(el);
   });
   box.appendChild(frag);
   refreshSel();
 }
 
 function refreshSel() {
-  for (const t of $('thumbs').children) {
+  for (const t of $('thumbs').querySelectorAll('.item')) {
     const i = +t.dataset.i;
     t.classList.toggle('sel', S.sel.has(i));
     t.classList.toggle('last', S.lastViewed === i);
   }
   const n = S.sel.size;
-  $('gridInfo').textContent = `${S.col.items.length} images` + (n ? ` · ${n} selected` : '') + ' · Click to select, double-click to view';
-  $('viewBtn').textContent = n ? `View selected (${n})` : 'View all';
-  $('saveSubset').disabled = !n;
+  const inShow = S.showId !== ALL && S.showId !== NONE;
+  const where = S.showId === ALL ? '' : S.showId === NONE ? ' not in a show' : ` in "${showById(S.showId).name}"`;
+  $('gridInfo').textContent = `${S.view.length} images${where}` + (n ? ` · ${n} selected` : '') + ' · Click to select, double-click to view';
+  $('viewBtn').textContent = n ? `View selected (${n})` : inShow ? 'Play show' : 'View all';
+  $('viewBtn').disabled = !S.view.length;
+  $('addToShow').disabled = !n;
+  $('removeFromShow').disabled = !n;
 }
 
+// Selected items in the order they appear on screen.
+function selectedInOrder() { return S.view.filter((i) => S.sel.has(i)); }
+
+function selectShow(id) {
+  if (S.showId === id) return;
+  S.showId = id;
+  S.sel.clear(); S.anchor = null;
+  render();
+  $('thumbs').scrollTop = 0;
+}
+
+// ----- show actions -----
+async function newShow(withItems) {
+  const name = await askText(withItems ? `Name for the new show (${withItems.length} images)` : 'Name for the new show', '');
+  if (!name) return null;
+  const sh = { id: newId(), name, items: [] };
+  shows().push(sh);
+  if (withItems) await addToShow(sh.id, withItems);
+  else { await save(); render(); status(`Made the show "${name}". Select images and use Add to show, or drag them onto it.`); }
+  return sh;
+}
+
+async function addToShow(id, indices) {
+  const sh = showById(id);
+  if (!sh || !indices.length) return;
+  const have = new Set(sh.items);
+  let added = 0;
+  for (const i of indices) { const k = S.col.items[i].key; if (!have.has(k)) { sh.items.push(k); have.add(k); added++; } }
+  await save();
+  S.sel.clear(); S.anchor = null;
+  render();
+  const skipped = indices.length - added;
+  status(`Added ${added} image${added === 1 ? '' : 's'} to "${sh.name}"` + (skipped ? ` (${skipped} already in it)` : '') + `. The show now has ${sh.items.length}.`);
+}
+
+async function removeFromShow() {
+  const sh = showById(S.showId);
+  if (!sh || !S.sel.size) return;
+  const drop = new Set([...S.sel].map((i) => S.col.items[i].key));
+  const before = sh.items.length;
+  sh.items = sh.items.filter((k) => !drop.has(k));
+  await save();
+  S.sel.clear(); S.anchor = null;
+  render();
+  status(`Removed ${before - sh.items.length} image(s) from "${sh.name}". The images stay in the collection.`);
+}
+
+async function renameShow(id) {
+  const sh = showById(id);
+  const v = await askText('Rename show', sh.name);
+  if (!v) return;
+  sh.name = v;
+  await save(); render();
+}
+
+async function deleteShow(id) {
+  const sh = showById(id);
+  if (!confirm(`Delete the show "${sh.name}"?\n\nThe images stay in the collection.`)) return;
+  S.col.shows = shows().filter((s) => s.id !== id);
+  await save();
+  render();
+  status(`Deleted the show "${sh.name}".`);
+}
+
+function playShow(id) {
+  const sh = showById(id);
+  const list = sh.items.map((k) => S.keyIdx.get(k)).filter((i) => i !== undefined);
+  if (!list.length) { status(`The show "${sh.name}" is empty.`); return; }
+  Viewer.open(list, 0);
+}
+
+// ----- pop-up menu -----
+function popMenu(anchor, entries) {
+  const m = $('menu');
+  m.innerHTML = '';
+  for (const e of entries) {
+    if (e === 'sep') { const d = document.createElement('div'); d.className = 'sep'; m.appendChild(d); continue; }
+    const b = document.createElement('button');
+    b.textContent = e.label; b.disabled = !!e.disabled;
+    b.onclick = () => { closeMenu(); e.fn(); };
+    m.appendChild(b);
+  }
+  m.classList.remove('hidden');
+  const r = anchor.getBoundingClientRect();
+  const w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
+  m.style.top = (r.bottom + h + 8 < window.innerHeight ? r.bottom + 4 : Math.max(8, r.top - h - 4)) + 'px';
+}
+function closeMenu() { $('menu').classList.add('hidden'); }
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) closeMenu(); }, true);
+window.addEventListener('blur', closeMenu);
+
+// ----- grid events -----
 $('thumbs').addEventListener('click', (e) => {
-  const t = e.target.closest('.tile');
+  const t = e.target.closest('.item');
   if (!t) return;
-  const i = +t.dataset.i;
+  const i = +t.dataset.i, v = +t.dataset.v;
   if (e.shiftKey && S.anchor !== null) {
-    const [a, b] = [Math.min(S.anchor, i), Math.max(S.anchor, i)];
-    for (let k = a; k <= b; k++) S.sel.add(k);
+    const [a, b] = [Math.min(S.anchor, v), Math.max(S.anchor, v)];
+    for (let k = a; k <= b; k++) S.sel.add(S.view[k]);
   } else {
     if (S.sel.has(i)) S.sel.delete(i); else S.sel.add(i);
-    S.anchor = i;
+    S.anchor = v;
   }
   refreshSel();
 });
 $('thumbs').addEventListener('dblclick', (e) => {
-  const t = e.target.closest('.tile');
+  const t = e.target.closest('.item');
   if (!t) return;
   const i = +t.dataset.i;
   if (S.sel.size > 1 && S.sel.has(i)) {
-    const list = [...S.sel].sort((a, b) => a - b);
+    const list = selectedInOrder();
     Viewer.open(list, list.indexOf(i));
   } else {
-    Viewer.open(S.col.items.map((_, k) => k), i);
+    Viewer.open(S.view.slice(), +t.dataset.v);
   }
 });
+$('thumbs').addEventListener('dragstart', (e) => {
+  const t = e.target.closest('.item');
+  if (!t) return;
+  const i = +t.dataset.i;
+  S.drag = S.sel.has(i) ? selectedInOrder() : [i];
+  e.dataTransfer.effectAllowed = 'copy';
+  e.dataTransfer.setData('text/plain', `${S.drag.length} image(s)`);
+});
+$('thumbs').addEventListener('dragend', () => { S.drag = null; });
+
 $('viewBtn').onclick = () => {
-  const list = S.sel.size ? [...S.sel].sort((a, b) => a - b) : S.col.items.map((_, k) => k);
+  const list = S.sel.size ? selectedInOrder() : S.view.slice();
   Viewer.open(list, 0);
 };
-$('selAll').onclick = () => { S.col.items.forEach((_, i) => S.sel.add(i)); refreshSel(); };
+$('selAll').onclick = () => { S.view.forEach((i) => S.sel.add(i)); refreshSel(); };
 $('selNone').onclick = () => { S.sel.clear(); refreshSel(); };
 $('thumbSize').oninput = (e) => { document.documentElement.style.setProperty('--ts', e.target.value + 'px'); zv.setSettings({ thumbSize: +e.target.value }); };
+$('modeGrid').onclick = () => setMode('grid');
+$('modeList').onclick = () => setMode('list');
+function setMode(m) { if (S.mode === m) return; S.mode = m; zv.setSettings({ viewMode: m }); renderItems(); }
 
-$('saveSubset').onclick = async () => {
+$('newShow').onclick = () => newShow(S.sel.size ? selectedInOrder() : null);
+$('addToShow').onclick = (e) => {
+  const sel = selectedInOrder();
+  const entries = shows().filter((sh) => sh.id !== S.showId).map((sh) => ({ label: `${sh.name}  (${sh.items.length})`, fn: () => addToShow(sh.id, sel) }));
+  if (entries.length) entries.push('sep');
+  entries.push({ label: 'New show…', fn: () => newShow(sel) });
+  popMenu(e.currentTarget, entries);
+};
+$('removeFromShow').onclick = () => removeFromShow();
+$('moreBtn').onclick = (e) => popMenu(e.currentTarget, [
+  { label: S.sel.size ? `Save selection as new collection (${S.sel.size})…` : 'Save selection as new collection…', disabled: !S.sel.size, fn: saveSubset },
+  { label: 'Update from folder (new or removed images)', fn: updateCol }
+]);
+
+window.addEventListener('keydown', (e) => {
+  if (!S.col || $('grid').classList.contains('hidden') || !$('viewer').classList.contains('hidden') || !$('modal').classList.contains('hidden')) return;
+  if (e.key === 'Delete' && S.showId !== ALL && S.showId !== NONE && S.sel.size) { e.preventDefault(); removeFromShow(); }
+  else if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A')) { e.preventDefault(); $('selAll').onclick(); }
+  else if (e.key === 'Escape') { closeMenu(); if (S.sel.size) { S.sel.clear(); refreshSel(); } }
+});
+
+async function saveSubset() {
   const name = await askText(`Name for the new collection (${S.sel.size} images)`, S.col.name + ' – selection');
   if (!name) return;
-  const items = [...S.sel].sort((a, b) => a - b).map((i) => ({ ...S.col.items[i] }));
+  const items = selectedInOrder().map((i) => ({ ...S.col.items[i] }));
   const col = { id: newId(), name, source: { ...S.col.source, subsetOf: S.col.id }, items };
   await zv.saveCollection(col);
   status(`Saved new collection "${name}" with ${items.length} images. It is on the Collections page.`);
-};
+}
 
-$('updateCol').onclick = async () => {
+async function updateCol() {
   if (S.busy) return;
   const col = S.col;
-  let added = 0, removed = 0;
+  let added = 0, removed = 0, changed = 0;
   if (col.source && col.source.folder && !col.source.subsetOf) {
     status('Checking folder for changes…');
     const found = (await zv.scan(col.source.folder, col.source.recursive)).files;
-    const old = new Map(col.items.map((i) => [i.key, i]));
-    const keys = new Set(found.map((f) => f.key));
-    removed = col.items.filter((i) => !keys.has(i.key)).length;
-    col.items = found.map((f) => old.get(f.key) || (added++, { path: f.path, name: f.name, key: f.key }));
+    if (!found.length && col.items.length && !confirm('No images were found in the folder (is the drive connected?).\n\nRemove all images from this collection anyway?')) { status('Update cancelled.'); return; }
+    const byKey = new Map(col.items.map((i) => [i.key, i]));
+    const byPath = new Map(col.items.map((i) => [i.path.toLowerCase(), i]));
+    const rekey = new Map();   // edited files get a new key; shows follow them
+    col.items = found.map((f) => {
+      if (byKey.has(f.key)) return byKey.get(f.key);
+      const old = byPath.get(f.path.toLowerCase());
+      if (old) { rekey.set(old.key, f.key); changed++; return { path: f.path, name: f.name, key: f.key }; }
+      added++;
+      return { path: f.path, name: f.name, key: f.key };
+    });
+    const keys = new Set(col.items.map((i) => i.key));
+    removed = byKey.size - col.items.length + added;
+    for (const sh of shows()) sh.items = [...new Set(sh.items.map((k) => rekey.get(k) || k))].filter((k) => keys.has(k));
   }
   await buildCache(col);
-  await zv.saveCollection(col);
+  await save();
   await loadPaths();
-  S.sel.clear();
-  renderGrid();
-  if (added || removed) status($('status').textContent + ` Folder changes: ${added} added, ${removed} removed.`);
-};
+  S.sel.clear(); S.anchor = null;
+  render();
+  if (added || removed || changed) status($('status').textContent + ` Folder changes: ${added} added, ${removed} removed, ${changed} edited.`);
+}
 
 // ---------------- viewer ----------------
 const Viewer = (() => {
@@ -449,7 +703,7 @@ const Viewer = (() => {
     v.classList.add('hidden');
     if (V.wasFull) zv.fullscreen(false);
     refreshSel();
-    const t = $('thumbs').querySelector(`.tile[data-i="${S.lastViewed}"]`);
+    const t = $('thumbs').querySelector(`.item[data-i="${S.lastViewed}"]`);
     if (t) t.scrollIntoView({ block: 'nearest' });
   }
 
@@ -468,13 +722,15 @@ const Viewer = (() => {
 
   v.addEventListener('pointermove', (e) => { V.mx = e.clientX; V.my = e.clientY; wake(); });
   v.addEventListener('wheel', (e) => { e.preventDefault(); zoomBy(Math.pow(1.0018, -e.deltaY)); wake(); }, { passive: false });
-  v.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('.hudbtn')) return;
-    if (e.button === 0) go(V.pos + 1);
+  // mousedown fires for every button press; pointerdown can miss the wheel button
+  // when another button or a tiny wheel turn is involved, which made middle click unreliable.
+  v.addEventListener('mousedown', (e) => {
+    if (!V.open || e.target.closest('.hudbtn')) return;
+    if (e.button === 1) { e.preventDefault(); close(); }
+    else if (e.button === 0) go(V.pos + 1);
     else if (e.button === 2) go(V.pos - 1);
-    else if (e.button === 1) { e.preventDefault(); close(); }
   });
-  v.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+  v.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); close(); } });
   v.addEventListener('contextmenu', (e) => e.preventDefault());
   $('hudKeep').onclick = () => { V.keep = !V.keep; hud(); };
 
@@ -508,6 +764,7 @@ const Viewer = (() => {
     $('thumbSize').value = S.info.settings.thumbSize;
     document.documentElement.style.setProperty('--ts', S.info.settings.thumbSize + 'px');
   }
+  S.mode = S.info.settings.viewMode === 'list' ? 'list' : 'grid';
   $('openCache').onclick = () => zv.openCache();
   $('chooseCache').onclick = async () => {
     const d = await zv.chooseCache();

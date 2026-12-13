@@ -2,6 +2,15 @@
 
 Zview is a fast viewer for examining details in high-resolution JPEG images. It is driven mostly by the mouse. It never changes your original images.
 
+## Version 0.2
+
+- The window opens at normal size and remembers its size and position.
+- Thumbnails are fixed-size squares with gaps; large collections no longer squash or crop them.
+- **Grid / List** switch above the thumbnails. The list shows name, size, folder and the shows each image is in.
+- **Shows.** The panel on the left lists *All images*, *Not in a show*, and your named shows. Select images and use **Add to show ▾** (or drag them onto a show) to group them. Click a show to see only its images; **Play show** (or double-click the show, or ▶) runs it as a slideshow. **Remove from show** or the Delete key takes images out of a show without touching the collection. Shows are saved with the collection and follow edited files when you run **Update**.
+- **More ▾** holds *Save selection as new collection* and *Update from folder*.
+- Middle click (wheel click) exits the viewer reliably.
+
 ## Version 0.1
 
 - **Collections.** Choose a folder (subfolders optional) and give the collection a name. Zview builds a thumbnail and a screen-sized preview for each image in the cache, then saves the collection. Open saved collections from the Collections page.

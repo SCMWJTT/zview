@@ -1,5 +1,5 @@
 // Zview main process: window, file access, cache and collection storage.
-const { app, BrowserWindow, ipcMain, dialog, protocol, net, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, protocol, net, shell, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -151,9 +151,22 @@ function registerProtocol() {
   });
 }
 
+// Window opens as a normal window. Its last size and position are remembered.
+function savedBounds() {
+  const b = readSettings().window;
+  if (!b || !b.width || !b.height) return null;
+  const area = screen.getDisplayMatching(b).workArea;
+  const visible = b.x < area.x + area.width - 100 && b.x + b.width > area.x + 100 && b.y >= area.y - 10 && b.y < area.y + area.height - 100;
+  if (!visible) return null;
+  return { x: b.x, y: b.y, width: Math.min(b.width, area.width), height: Math.min(b.height, area.height), maximized: !!b.maximized };
+}
+
 function createWindow() {
+  const area = screen.getPrimaryDisplay().workArea;
+  const saved = savedBounds();
+  const size = saved || { width: Math.min(1400, area.width - 80), height: Math.min(900, area.height - 80) };
   win = new BrowserWindow({
-    width: 1500, height: 950, minWidth: 900, minHeight: 600,
+    ...size, minWidth: 900, minHeight: 600,
     backgroundColor: '#0b0c0e',
     title: 'Zview',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
@@ -163,7 +176,11 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false }
   });
   win.setMenuBarVisibility(false);
-  win.once('ready-to-show', () => { win.maximize(); win.show(); });
+  if (!saved) win.center();
+  win.once('ready-to-show', () => { if (saved && saved.maximized) win.maximize(); win.show(); });
+  win.on('close', () => {
+    try { writeSettings({ ...readSettings(), window: { ...win.getNormalBounds(), maximized: win.isMaximized() } }); } catch { /* ignore */ }
+  });
   win.on('enter-full-screen', () => win.webContents.send('fullscreen', true));
   win.on('leave-full-screen', () => win.webContents.send('fullscreen', false));
   win.loadURL('zv://app/index.html');
